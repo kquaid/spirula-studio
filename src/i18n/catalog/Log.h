@@ -2182,6 +2182,21 @@ SS_MSG(mf_frame_done,
     RU("Кадр {0} сохранён в {1}"),
     TR("Kare {0}, {1} konumuna kaydedildi"));
 
+SS_MSG(mf_frame_quality,
+    EN("Frame {0}: PSNR {1} dB over the first steps, {2} dB over the last"),
+    JA("フレーム {0}: PSNR は最初のステップで {1} dB、最後のステップで {2} dB"),
+    ZH_HANS("第 {0} 帧：开头几步 PSNR {1} dB，最后几步 {2} dB"),
+    ZH_HANT("第 {0} 幀：開頭幾步 PSNR {1} dB，最後幾步 {2} dB"),
+    KO("프레임 {0}: PSNR 처음 단계 {1} dB, 마지막 단계 {2} dB"),
+    DE("Frame {0}: PSNR {1} dB in den ersten Schritten, {2} dB in den letzten"),
+    FR("Image {0} : PSNR {1} dB sur les premières étapes, {2} dB sur les dernières"),
+    ES("Fotograma {0}: PSNR {1} dB en los primeros pasos, {2} dB en los últimos"),
+    PT("Quadro {0}: PSNR {1} dB nos primeiros passos, {2} dB nos últimos"),
+    IT("Frame {0}: PSNR {1} dB nei primi passi, {2} dB negli ultimi"),
+    NL("Frame {0}: PSNR {1} dB in de eerste stappen, {2} dB in de laatste"),
+    RU("Кадр {0}: PSNR {1} дБ на первых шагах, {2} дБ на последних"),
+    TR("Kare {0}: PSNR ilk adımlarda {1} dB, son adımlarda {2} dB"));
+
 SS_MSG(mf_batch_done,
     EN("Multiframe batch finished: {0} frames"),
     JA("マルチフレームバッチが完了しました: {0} フレーム"),

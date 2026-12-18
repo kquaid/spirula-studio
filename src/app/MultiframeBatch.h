@@ -18,6 +18,8 @@ struct MultiframeSettings {
     int last_frame = -1;             // -1: every consecutive folder present
     int frame_iterations = 100;      // for every frame after the first
     float lr_scale = 1.0f;           // on the normal per-parameter rates, held constant
+    bool freeze_appearance = true;   // PPISP and bilateral grid stop learning after frame 1
+    bool pause_regularizers = true;  // per-splat colour, SH and shape terms off after frame 1
     std::string output_dir;          // empty: <root>/multiframe_out
 };
 

@@ -107,6 +107,22 @@ private:
     std::thread _thread;   // last: starts once the rest exists
 };
 
+// Mean PSNR over the first and last few steps, to see whether a frame starts
+// rough and ends well, and whether the ends fall frame over frame.
+void log_quality(TrainerSession& s, int frame, const std::vector<float>& psnr) {
+    const size_t w = std::min<size_t>(10, psnr.size() / 2);
+    if (w == 0) return;
+    auto mean = [&](size_t from) {
+        double sum = 0;
+        for (size_t i = from; i < from + w; i++) sum += psnr[i];
+        return sum / (double)w;
+    };
+    char head[32], tail[32];
+    std::snprintf(head, sizeof head, "%.2f", mean(0));
+    std::snprintf(tail, sizeof tail, "%.2f", mean(psnr.size() - w));
+    s.log(lfmt(lmsg::mf_frame_quality, {(long long)frame, head, tail}));
+}
+
 void check_frame_files(const TrainerSession& s, int n) {
     for (const auto* files : {&s.ds.image_filenames, &s.ds.depth_filenames, &s.ds.normal_filenames})
         for (const std::string& f : *files)
@@ -179,6 +195,20 @@ TrainConfig multiframe_refine_config(const TrainConfig& base, const MultiframeSe
     c.scale_reg = 0.0f;
     c.sh_degree_warmup_every = 0;
     c.progressive_resolution = false;
+    if (m.freeze_appearance) {
+        // The per-camera corrections stay applied as learned but stop moving.
+        c.bilagrid_adagrad_lr = c.bilagrid_adagrad_depth_lr = c.bilagrid_adagrad_normal_lr = 0.0f;
+        c.ppisp_adagrad_lr = 0.0f;
+        c.bilagrid_lr = c.bilagrid_depth_lr = c.bilagrid_normal_lr = c.ppisp_lr = 0.0f;
+        c.bilagrid_lr_final = c.bilagrid_depth_lr_final = 0.0f;
+        c.bilagrid_normal_lr_final = c.ppisp_lr_final = 0.0f;
+    }
+    if (m.pause_regularizers) {
+        // Adam makes even a tiny steady gradient a full-rate step, so on a settled
+        // splat these would drag it the same way every frame.
+        c.dc_reg = c.sh_reg = c.erank_reg = c.erank_reg_s3 = 0.0f;
+        c.scale_regularization_weight = 0.0f;
+    }
     const float k = std::max(m.lr_scale, 0.0f);
     c.means_lr *= k;
     c.means_lr_final = c.means_lr;
@@ -248,8 +278,16 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
             s.cfg.num_iterations = s.start_step + std::max(1, m.frame_iterations);
         }
 
-        s.train(cb);
+        std::vector<float> psnr;
+        TrainerCallbacks frame_cb = cb;
+        frame_cb.on_step = [&](const TrainerProgress& p) {
+            if (cb.on_step) cb.on_step(p);
+            const auto it = p.losses.find("psnr");
+            if (it != p.losses.end()) psnr.push_back(it->second);
+        };
+        s.train(frame_cb);
         if (s.stop_requested.load()) break;
+        log_quality(s, n, psnr);
 
         const fs::path tmp = out / "tmp";
         {

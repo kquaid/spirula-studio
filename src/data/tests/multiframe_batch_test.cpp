@@ -104,7 +104,20 @@ void refine_config() {
     check(c.means_lr == base.means_lr * 0.5f, "rates are scaled");
     check(c.means_lr_final.has_value() && *c.means_lr_final == c.means_lr, "means rate does not decay");
     check(c.scales_lr_final.has_value() && *c.scales_lr_final == c.scales_lr, "scales rate does not decay");
+    check(c.bilagrid_adagrad_lr == 0.0f && c.ppisp_adagrad_lr == 0.0f, "appearance correction stops learning");
+    check(c.bilagrid_lr_final.has_value() && *c.bilagrid_lr_final == 0.0f &&
+              c.ppisp_lr_final.has_value() && *c.ppisp_lr_final == 0.0f,
+          "and no schedule lifts a frozen rate back up");
+    check(c.dc_reg == 0.0f && c.sh_reg == 0.0f && c.erank_reg == 0.0f, "per-splat regularizers are paused");
     check(base.refine_every == 100 && base.num_iterations == 30000, "the first frame's config is untouched");
+    check(base.dc_reg > 0.0f && base.bilagrid_adagrad_lr > 0.0f, "and so are its regularizers and appearance rates");
+
+    spirula::MultiframeSettings keep = m;
+    keep.freeze_appearance = false;
+    keep.pause_regularizers = false;
+    const TrainConfig k = spirula::multiframe_refine_config(base, keep);
+    check(k.bilagrid_adagrad_lr == base.bilagrid_adagrad_lr && k.dc_reg == base.dc_reg,
+          "both can be switched off to compare");
 }
 
 void rebase() {

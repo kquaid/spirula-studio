@@ -9502,6 +9502,10 @@ void GuiApp::draw_multiframe_panel() {
     ui::InputFloat(msg::mf_lr_scale, &_mf.lr_scale, 0.1f, 1.0f, "%.3g");
     _mf.lr_scale = std::max(_mf.lr_scale, 0.0f);
     ui::help_on_hover(msg::mf_lr_scale_help);
+    ui::Checkbox(msg::mf_freeze_appearance, &_mf.freeze_appearance);
+    ui::help_on_hover(msg::mf_freeze_appearance_help);
+    ui::Checkbox(msg::mf_pause_regs, &_mf.pause_regularizers);
+    ui::help_on_hover(msg::mf_pause_regs_help);
     const float bw = ImGui::GetFrameHeight() + 6.0f;
     ImGui::SetNextItemWidth(-bw);
     ui::InputTextWithHintRaw("##mfout", msg::mf_output_hint, &_mf.output_dir);
