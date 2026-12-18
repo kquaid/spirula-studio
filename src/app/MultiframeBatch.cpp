@@ -209,12 +209,18 @@ TrainConfig multiframe_refine_config(const TrainConfig& base, const MultiframeSe
         c.dc_reg = c.sh_reg = c.erank_reg = c.erank_reg_s3 = 0.0f;
         c.scale_regularization_weight = 0.0f;
     }
+    // Start from where the first frame's schedule ended, not where it began:
+    // the initial position rate is 80 times higher and re-heats a settled model.
+    auto ended = [](float initial, const std::optional<float>& final_rate) {
+        return final_rate.has_value() && *final_rate > 0.0f ? *final_rate : initial;
+    };
     const float k = std::max(m.lr_scale, 0.0f);
-    c.means_lr *= k;
+    const float motion = k * std::max(m.motion_lr_scale, 0.0f);
+    c.means_lr = ended(base.means_lr, base.means_lr_final) * motion;
     c.means_lr_final = c.means_lr;
-    c.scales_lr *= k;
+    c.scales_lr = ended(base.scales_lr, base.scales_lr_final) * k;
     c.scales_lr_final = c.scales_lr;
-    c.quats_lr *= k;
+    c.quats_lr *= motion;
     c.opacities_lr *= k;
     c.features_dc_lr *= k;
     c.features_sh_lr *= k;

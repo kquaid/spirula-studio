@@ -9502,6 +9502,9 @@ void GuiApp::draw_multiframe_panel() {
     ui::InputFloat(msg::mf_lr_scale, &_mf.lr_scale, 0.1f, 1.0f, "%.3g");
     _mf.lr_scale = std::max(_mf.lr_scale, 0.0f);
     ui::help_on_hover(msg::mf_lr_scale_help);
+    ui::InputFloat(msg::mf_motion_lr_scale, &_mf.motion_lr_scale, 0.5f, 2.0f, "%.3g");
+    _mf.motion_lr_scale = std::max(_mf.motion_lr_scale, 0.0f);
+    ui::help_on_hover(msg::mf_motion_lr_scale_help);
     ui::Checkbox(msg::mf_freeze_appearance, &_mf.freeze_appearance);
     ui::help_on_hover(msg::mf_freeze_appearance_help);
     ui::Checkbox(msg::mf_pause_regs, &_mf.pause_regularizers);

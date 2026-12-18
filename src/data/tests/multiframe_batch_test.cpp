@@ -101,7 +101,9 @@ void refine_config() {
     check(c.steps_per_save == 0 && !c.save_sog, "the batch saves frames itself");
     check(!c.progressive_resolution && c.sh_degree_warmup_every == 0, "no step-keyed ramps");
     check(c.init_ply.empty(), "frames seed from the previous frame, not a file");
-    check(c.means_lr == base.means_lr * 0.5f, "rates are scaled");
+    check(c.means_lr == *base.means_lr_final * 0.5f, "rates start where the first frame's schedule ended");
+    check(c.scales_lr == *base.scales_lr_final * 0.5f, "scales too");
+    check(c.opacities_lr == base.opacities_lr * 0.5f, "rates that never decayed are just scaled");
     check(c.means_lr_final.has_value() && *c.means_lr_final == c.means_lr, "means rate does not decay");
     check(c.scales_lr_final.has_value() && *c.scales_lr_final == c.scales_lr, "scales rate does not decay");
     check(c.bilagrid_adagrad_lr == 0.0f && c.ppisp_adagrad_lr == 0.0f, "appearance correction stops learning");
@@ -111,6 +113,14 @@ void refine_config() {
     check(c.dc_reg == 0.0f && c.sh_reg == 0.0f && c.erank_reg == 0.0f, "per-splat regularizers are paused");
     check(base.refine_every == 100 && base.num_iterations == 30000, "the first frame's config is untouched");
     check(base.dc_reg > 0.0f && base.bilagrid_adagrad_lr > 0.0f, "and so are its regularizers and appearance rates");
+
+    spirula::MultiframeSettings fast = m;
+    fast.motion_lr_scale = 4.0f;
+    const TrainConfig f = spirula::multiframe_refine_config(base, fast);
+    check(f.means_lr == c.means_lr * 4.0f && f.quats_lr == c.quats_lr * 4.0f,
+          "the motion scale lifts positions and rotations");
+    check(f.opacities_lr == c.opacities_lr && f.scales_lr == c.scales_lr,
+          "and nothing else");
 
     spirula::MultiframeSettings keep = m;
     keep.freeze_appearance = false;

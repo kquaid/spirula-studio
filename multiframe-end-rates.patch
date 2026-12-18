@@ -1,0 +1,176 @@
+From 3df7dca62738f6878c014f8a64c3fffdbfd7db72 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 08:08:30 +0000
+Subject: [PATCH] Multiframe: start refinement rates where the first frame
+ ended, add a motion scale
+
+The batch used the initial learning rates, so a settled model was
+re-heated: the position rate was 80 times (2.56e-4 vs 3.2e-6) and the
+scale rate 4 times what the first frame finished on. Frames after the
+first now start from the end rates of the first frame's schedule and
+hold them.
+
+A separate multiplier for positions and rotations lets moving parts
+catch up without raising colour, opacity and scale rates.
+---
+ src/app/MultiframeBatch.cpp              | 12 +++--
+ src/app/MultiframeBatch.h                |  3 +-
+ src/app/gui/GuiApp.cpp                   |  3 ++
+ src/data/tests/multiframe_batch_test.cpp | 12 ++++-
+ src/i18n/catalog/Gui.h                   | 56 ++++++++++++++++++------
+ 5 files changed, 68 insertions(+), 18 deletions(-)
+
+diff --git a/src/app/MultiframeBatch.cpp b/src/app/MultiframeBatch.cpp
+index 3c1c7231..2c28add4 100644
+--- a/src/app/MultiframeBatch.cpp
++++ b/src/app/MultiframeBatch.cpp
+@@ -209,12 +209,18 @@ TrainConfig multiframe_refine_config(const TrainConfig& base, const MultiframeSe
+         c.dc_reg = c.sh_reg = c.erank_reg = c.erank_reg_s3 = 0.0f;
+         c.scale_regularization_weight = 0.0f;
+     }
++    // Start from where the first frame's schedule ended, not where it began:
++    // the initial position rate is 80 times higher and re-heats a settled model.
++    auto ended = [](float initial, const std::optional<float>& final_rate) {
++        return final_rate.has_value() && *final_rate > 0.0f ? *final_rate : initial;
++    };
+     const float k = std::max(m.lr_scale, 0.0f);
+-    c.means_lr *= k;
++    const float motion = k * std::max(m.motion_lr_scale, 0.0f);
++    c.means_lr = ended(base.means_lr, base.means_lr_final) * motion;
+     c.means_lr_final = c.means_lr;
+-    c.scales_lr *= k;
++    c.scales_lr = ended(base.scales_lr, base.scales_lr_final) * k;
+     c.scales_lr_final = c.scales_lr;
+-    c.quats_lr *= k;
++    c.quats_lr *= motion;
+     c.opacities_lr *= k;
+     c.features_dc_lr *= k;
+     c.features_sh_lr *= k;
+diff --git a/src/app/MultiframeBatch.h b/src/app/MultiframeBatch.h
+index d6457140..5681b63a 100644
+--- a/src/app/MultiframeBatch.h
++++ b/src/app/MultiframeBatch.h
+@@ -17,7 +17,8 @@ struct MultiframeSettings {
+     int first_frame = -1;            // -1: the opened folder's number
+     int last_frame = -1;             // -1: every consecutive folder present
+     int frame_iterations = 100;      // for every frame after the first
+-    float lr_scale = 1.0f;           // on the normal per-parameter rates, held constant
++    float lr_scale = 1.0f;           // on the rates the first frame ended at, held constant
++    float motion_lr_scale = 1.0f;    // extra, for positions and rotations only
+     bool freeze_appearance = true;   // PPISP and bilateral grid stop learning after frame 1
+     bool pause_regularizers = true;  // per-splat colour, SH and shape terms off after frame 1
+     std::string output_dir;          // empty: <root>/multiframe_out
+diff --git a/src/app/gui/GuiApp.cpp b/src/app/gui/GuiApp.cpp
+index 3f750243..11ec9b59 100644
+--- a/src/app/gui/GuiApp.cpp
++++ b/src/app/gui/GuiApp.cpp
+@@ -9502,6 +9502,9 @@ void GuiApp::draw_multiframe_panel() {
+     ui::InputFloat(msg::mf_lr_scale, &_mf.lr_scale, 0.1f, 1.0f, "%.3g");
+     _mf.lr_scale = std::max(_mf.lr_scale, 0.0f);
+     ui::help_on_hover(msg::mf_lr_scale_help);
++    ui::InputFloat(msg::mf_motion_lr_scale, &_mf.motion_lr_scale, 0.5f, 2.0f, "%.3g");
++    _mf.motion_lr_scale = std::max(_mf.motion_lr_scale, 0.0f);
++    ui::help_on_hover(msg::mf_motion_lr_scale_help);
+     ui::Checkbox(msg::mf_freeze_appearance, &_mf.freeze_appearance);
+     ui::help_on_hover(msg::mf_freeze_appearance_help);
+     ui::Checkbox(msg::mf_pause_regs, &_mf.pause_regularizers);
+diff --git a/src/data/tests/multiframe_batch_test.cpp b/src/data/tests/multiframe_batch_test.cpp
+index 2a8b6768..2a56f776 100644
+--- a/src/data/tests/multiframe_batch_test.cpp
++++ b/src/data/tests/multiframe_batch_test.cpp
+@@ -101,7 +101,9 @@ void refine_config() {
+     check(c.steps_per_save == 0 && !c.save_sog, "the batch saves frames itself");
+     check(!c.progressive_resolution && c.sh_degree_warmup_every == 0, "no step-keyed ramps");
+     check(c.init_ply.empty(), "frames seed from the previous frame, not a file");
+-    check(c.means_lr == base.means_lr * 0.5f, "rates are scaled");
++    check(c.means_lr == *base.means_lr_final * 0.5f, "rates start where the first frame's schedule ended");
++    check(c.scales_lr == *base.scales_lr_final * 0.5f, "scales too");
++    check(c.opacities_lr == base.opacities_lr * 0.5f, "rates that never decayed are just scaled");
+     check(c.means_lr_final.has_value() && *c.means_lr_final == c.means_lr, "means rate does not decay");
+     check(c.scales_lr_final.has_value() && *c.scales_lr_final == c.scales_lr, "scales rate does not decay");
+     check(c.bilagrid_adagrad_lr == 0.0f && c.ppisp_adagrad_lr == 0.0f, "appearance correction stops learning");
+@@ -112,6 +114,14 @@ void refine_config() {
+     check(base.refine_every == 100 && base.num_iterations == 30000, "the first frame's config is untouched");
+     check(base.dc_reg > 0.0f && base.bilagrid_adagrad_lr > 0.0f, "and so are its regularizers and appearance rates");
+ 
++    spirula::MultiframeSettings fast = m;
++    fast.motion_lr_scale = 4.0f;
++    const TrainConfig f = spirula::multiframe_refine_config(base, fast);
++    check(f.means_lr == c.means_lr * 4.0f && f.quats_lr == c.quats_lr * 4.0f,
++          "the motion scale lifts positions and rotations");
++    check(f.opacities_lr == c.opacities_lr && f.scales_lr == c.scales_lr,
++          "and nothing else");
++
+     spirula::MultiframeSettings keep = m;
+     keep.freeze_appearance = false;
+     keep.pause_regularizers = false;
+diff --git a/src/i18n/catalog/Gui.h b/src/i18n/catalog/Gui.h
+index e5998cab..7c9385bf 100644
+--- a/src/i18n/catalog/Gui.h
++++ b/src/i18n/catalog/Gui.h
+@@ -685,19 +685,49 @@ SS_MSG(mf_lr_scale,
+     TR("Öğrenme hızı çarpanı"));
+ 
+ SS_MSG(mf_lr_scale_help,
+-    EN("Multiplies the normal learning rates for every frame after the first and holds them constant instead of decaying them."),
+-    JA("最初のフレーム以降のすべてのフレームで、通常の学習率に掛ける倍率です。学習率は減衰させず一定に保ちます。"),
+-    ZH_HANS("对第一帧之后的所有帧，将常规学习率乘以该倍数，并保持恒定而不衰减。"),
+-    ZH_HANT("對第一幀之後的所有幀，將一般學習率乘以該倍數，並保持恆定而不衰減。"),
+-    KO("첫 프레임 이후 모든 프레임에서 일반 학습률에 곱하는 배율이며, 학습률은 감소시키지 않고 일정하게 유지합니다."),
+-    DE("Multipliziert die normalen Lernraten für jeden Frame nach dem ersten und hält sie konstant, statt sie abklingen zu lassen."),
+-    FR("Multiplie les taux d'apprentissage habituels pour chaque image après la première et les maintient constants au lieu de les faire décroître."),
+-    ES("Multiplica las tasas de aprendizaje normales en cada fotograma después del primero y las mantiene constantes en lugar de reducirlas."),
+-    PT("Multiplica as taxas de aprendizado normais em cada quadro depois do primeiro e as mantém constantes em vez de reduzi-las."),
+-    IT("Moltiplica i learning rate normali per ogni frame dopo il primo e li mantiene costanti invece di farli decadere."),
+-    NL("Vermenigvuldigt de normale leersnelheden voor elk frame na het eerste en houdt ze constant in plaats van ze te laten afnemen."),
+-    RU("Умножает обычные скорости обучения для каждого кадра после первого и держит их постоянными, а не уменьшает."),
+-    TR("İlkinden sonraki her karede normal öğrenme hızlarını çarpar ve azaltmak yerine sabit tutar."));
++    EN("Multiplies the learning rates used for every frame after the first. They start from where the first frame's schedule ended, so 1 continues at those low, settled rates, and they are then held constant."),
++    JA("最初のフレーム以降の各フレームで使う学習率に掛ける倍率です。学習率は最初のフレームのスケジュールが終わった時点の値から始まるため、1 ならその低く落ち着いた値のまま続け、以降は一定に保ちます。"),
++    ZH_HANS("第一帧之后各帧所用学习率的倍数。学习率从第一帧调度结束时的数值开始，因此 1 表示沿用那组较低且已稳定的学习率，之后保持恒定。"),
++    ZH_HANT("第一幀之後各幀所用學習率的倍數。學習率從第一幀排程結束時的數值開始，因此 1 表示沿用那組較低且已穩定的學習率，之後保持恆定。"),
++    KO("첫 프레임 이후 각 프레임에 쓰는 학습률에 곱하는 배율입니다. 학습률은 첫 프레임의 스케줄이 끝난 값에서 시작하므로, 1이면 낮고 안정된 그 값으로 계속하며 이후 일정하게 유지됩니다."),
++    DE("Multipliziert die Lernraten für jeden Frame nach dem ersten. Sie beginnen dort, wo der Plan des ersten Frames endete; 1 setzt also mit diesen niedrigen, beruhigten Raten fort, die danach konstant bleiben."),
++    FR("Multiplie les taux d'apprentissage de chaque image après la première. Ils partent de la valeur où le calendrier de la première image s'est terminé : 1 poursuit donc à ces taux bas et stabilisés, puis ils restent constants."),
++    ES("Multiplica las tasas de aprendizaje de cada fotograma después del primero. Parten de donde terminó el programa del primer fotograma, así que 1 continúa con esas tasas bajas y asentadas, y luego se mantienen constantes."),
++    PT("Multiplica as taxas de aprendizado de cada quadro depois do primeiro. Elas partem de onde o cronograma do primeiro quadro terminou, então 1 continua com essas taxas baixas e assentadas, e depois ficam constantes."),
++    IT("Moltiplica i learning rate di ogni frame dopo il primo. Partono da dove si è concluso il programma del primo frame, quindi 1 prosegue con quei valori bassi e assestati, poi restano costanti."),
++    NL("Vermenigvuldigt de leersnelheden voor elk frame na het eerste. Ze beginnen waar het schema van het eerste frame eindigde, dus 1 gaat door met die lage, gezette waarden, die daarna constant blijven."),
++    RU("Умножает скорости обучения для каждого кадра после первого. Они начинаются со значений, на которых закончилось расписание первого кадра, поэтому 1 продолжает с этих низких устоявшихся скоростей, которые затем остаются постоянными."),
++    TR("İlkinden sonraki her kare için öğrenme hızlarını çarpar. Hızlar, ilk karenin takviminin bittiği değerden başlar; yani 1 bu düşük, oturmuş hızlarla devam eder ve sonra sabit tutulur."));
++
++SS_MSG(mf_motion_lr_scale,
++    EN("Motion rate scale (positions and rotations)"),
++    JA("動きの学習率の倍率（位置と回転）"),
++    ZH_HANS("运动学习率倍数（位置与旋转）"),
++    ZH_HANT("運動學習率倍數（位置與旋轉）"),
++    KO("움직임 학습률 배율(위치와 회전)"),
++    DE("Bewegungsfaktor (Positionen und Rotationen)"),
++    FR("Facteur de mouvement (positions et rotations)"),
++    ES("Factor de movimiento (posiciones y rotaciones)"),
++    PT("Fator de movimento (posições e rotações)"),
++    IT("Fattore di movimento (posizioni e rotazioni)"),
++    NL("Bewegingsfactor (posities en rotaties)"),
++    RU("Множитель движения (позиции и повороты)"),
++    TR("Hareket çarpanı (konumlar ve dönüşler)"));
++
++SS_MSG(mf_motion_lr_scale_help,
++    EN("Extra multiplier for the position and rotation rates only. Raise it when moving parts lag behind; colours, opacity and scale keep the rate above."),
++    JA("位置と回転の学習率だけに掛ける追加の倍率です。動く部分が遅れるときに上げてください。色・不透明度・スケールは上の倍率のままです。"),
++    ZH_HANS("仅对位置和旋转学习率生效的额外倍数。运动部分跟不上时可调高；颜色、不透明度和缩放仍使用上面的倍数。"),
++    ZH_HANT("僅對位置與旋轉學習率生效的額外倍數。運動部分跟不上時可調高；色彩、不透明度與縮放仍使用上面的倍數。"),
++    KO("위치와 회전 학습률에만 곱하는 추가 배율입니다. 움직이는 부분이 뒤처질 때 올리세요. 색, 불투명도, 크기는 위의 배율을 그대로 씁니다."),
++    DE("Zusätzlicher Faktor nur für die Raten von Position und Rotation. Erhöhen, wenn bewegte Teile hinterherhinken; Farbe, Deckkraft und Größe behalten die Rate von oben."),
++    FR("Multiplicateur supplémentaire pour les seuls taux de position et de rotation. À augmenter quand les parties en mouvement traînent ; couleur, opacité et échelle gardent le taux ci-dessus."),
++    ES("Multiplicador adicional solo para las tasas de posición y rotación. Súbelo cuando las partes en movimiento se queden atrás; color, opacidad y escala conservan la tasa de arriba."),
++    PT("Multiplicador adicional apenas para as taxas de posição e rotação. Aumente quando as partes em movimento ficarem para trás; cor, opacidade e escala mantêm a taxa acima."),
++    IT("Moltiplicatore aggiuntivo solo per i tassi di posizione e rotazione. Alzalo quando le parti in movimento restano indietro; colore, opacità e scala mantengono il tasso sopra."),
++    NL("Extra factor alleen voor de snelheden van positie en rotatie. Verhoog hem als bewegende delen achterblijven; kleur, dekking en schaal houden de snelheid hierboven."),
++    RU("Дополнительный множитель только для скоростей позиции и поворота. Увеличьте, если движущиеся части отстают; цвет, прозрачность и масштаб используют скорость выше."),
++    TR("Yalnızca konum ve dönüş hızları için ek çarpan. Hareketli parçalar geride kaldığında artırın; renk, opaklık ve ölçek yukarıdaki hızı kullanır."));
+ 
+ SS_MSG(mf_freeze_appearance,
+     EN("Freeze appearance correction after the first frame"),
+-- 
+2.43.0
+
