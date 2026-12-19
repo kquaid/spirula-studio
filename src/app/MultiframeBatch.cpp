@@ -187,7 +187,8 @@ TrainConfig multiframe_refine_config(const TrainConfig& base, const MultiframeSe
     c.steps_per_save = 0;
     c.save_sog = false;
     // No growth, relocation or MCMC noise: the count and every splat's index stay put.
-    c.refine_every = 0;
+    // Not 0: refine_every <= 0 makes the hard size clip run on every step.
+    c.refine_every = 1 << 28;
     c.noise_lr = 0.0f;
     c.noise_lr_final = 0.0f;
     // These push opacity and scale down and rely on relocation to revive what dies.
