@@ -4,6 +4,7 @@
 #include "checkpoint/SogWriter.h"
 #include "checkpoint/SplatPly.h"
 #include "core/AtomicFile.h"
+#include "external/miniz.h"
 #include "i18n/catalog/Log.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -145,6 +147,15 @@ SplatGeometry capture_geometry() {
     g.quats.resize((size_t)g.n * 4);
     g.scales.resize((size_t)g.n * 3);
     return g;
+}
+
+// Best effort: a missing preview is not worth stopping a batch for.
+void write_png(const fs::path& path, const std::vector<uint8_t>& rgb, int w, int h) {
+    size_t len = 0;
+    void* png = tdefl_write_image_to_png_file_in_memory(rgb.data(), w, h, 3, &len);
+    if (!png) return;
+    std::ofstream(path, std::ios::binary).write((const char*)png, (std::streamsize)len);
+    mz_free(png);
 }
 
 // Lifts the freeze mask however the batch ends.
@@ -353,6 +364,13 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
             char pct[32];
             std::snprintf(pct, sizeof pct, "%.1f", 100.0 * (double)trained / (double)std::max<int64_t>(geo.n, 1));
             s.log(lfmt(lmsg::mf_active_splats, {(long long)n, (long long)trained, (long long)geo.n, pct}));
+
+            std::vector<uint8_t> shot;
+            int pw = 0, ph = 0;
+            if (change->preview(s.ds.image_filenames[0], shot, pw, ph)) {
+                fs::create_directories(out / "change_preview");
+                write_png(out / "change_preview" / frame_file(n, "png"), shot, pw, ph);
+            }
         }
 
         std::vector<float> psnr;

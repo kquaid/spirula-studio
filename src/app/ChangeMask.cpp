@@ -59,6 +59,20 @@ std::vector<uint8_t> changed_cells(const std::vector<float>& a, const std::vecto
     return out;
 }
 
+void draw_change_overlay(std::vector<uint8_t>& rgb, int w, int h, const std::vector<uint8_t>& raw,
+                         const std::vector<uint8_t>& grown, int gw, int gh) {
+    for (int y = 0; y < h; y++) {
+        const size_t cy = (size_t)std::min(gh - 1, (int)((int64_t)y * gh / h));
+        for (int x = 0; x < w; x++) {
+            const size_t cell = cy * gw + (size_t)std::min(gw - 1, (int)((int64_t)x * gw / w));
+            const int mix = raw[cell] ? 217 : grown[cell] ? 102 : 0;   // of 255
+            if (!mix) continue;
+            uint8_t* px = &rgb[((size_t)y * w + x) * 3];
+            for (int c = 0; c < 3; c++) px[c] = (uint8_t)((px[c] * (255 - mix) + 255 * mix) / 255);
+        }
+    }
+}
+
 ChangeGrid make_change_grid(const std::vector<uint8_t>& cells, int w, int h) {
     ChangeGrid g;
     g.w = w;
@@ -220,12 +234,28 @@ std::vector<uint8_t> ChangeMask::update(const std::vector<std::string>& image_pa
     for (size_t c = 0; c < now.size(); c++) {
         const std::vector<uint8_t> cells =
             changed_cells(_prev[c], now[c], _gw[c], _gh[c], _s.threshold, _s.dilate_cells);
+        if (c == 0) {
+            _raw0 = changed_cells(_prev[c], now[c], _gw[c], _gh[c], _s.threshold, 0);
+            _grown0 = cells;
+        }
         for (uint8_t v : cells) total += v;
         grids[c] = make_change_grid(cells, _gw[c], _gh[c]);
     }
     _prev = std::move(now);
     if (changed) *changed = total;
     return active_splats(geo, _post, grids);
+}
+
+bool ChangeMask::preview(const std::string& image_path, std::vector<uint8_t>& rgb, int& w,
+                         int& h) const {
+    if (_raw0.empty() || _gw.empty()) return false;
+    int channels = 0;
+    stbi_uc* px = stbi_load(image_path.c_str(), &w, &h, &channels, 3);
+    if (!px) return false;
+    rgb.assign(px, px + (size_t)w * h * 3);
+    stbi_image_free(px);
+    draw_change_overlay(rgb, w, h, _raw0, _grown0, _gw[0], _gh[0]);
+    return true;
 }
 
 }  // namespace spirula

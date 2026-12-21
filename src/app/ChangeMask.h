@@ -44,6 +44,11 @@ ChangeGrid make_change_grid(const std::vector<uint8_t>& cells, int w, int h);
 // Any changed cell under the rectangle, given in cell units and clipped to the grid.
 bool grid_touched(const ChangeGrid& grid, float u0, float v0, float u1, float v1);
 
+// Lightens an RGB image where cells changed: solid for `raw` cells, faint for cells
+// only in `grown` (the margin). Cell grids are [gh, gw]; the image is w x h.
+void draw_change_overlay(std::vector<uint8_t>& rgb, int w, int h, const std::vector<uint8_t>& raw,
+                         const std::vector<uint8_t>& grown, int gw, int gh);
+
 // True when `post` can be driven by this module: one pinhole camera per input image.
 bool change_mask_supported(const PostSplitCameras& post, size_t image_count);
 
@@ -63,6 +68,10 @@ public:
     std::vector<uint8_t> update(const std::vector<std::string>& image_paths,
                                 const SplatGeometry& geo, int64_t* changed = nullptr);
 
+    // The first camera's image with the last update()'s changed cells drawn on it.
+    // False when there was no update yet or the image cannot be read.
+    bool preview(const std::string& image_path, std::vector<uint8_t>& rgb, int& w, int& h) const;
+
 private:
     std::vector<std::vector<float>> load(const std::vector<std::string>& paths) const;
 
@@ -70,6 +79,7 @@ private:
     ChangeMaskSettings _s;
     std::vector<int> _gw, _gh;
     std::vector<std::vector<float>> _prev;
+    std::vector<uint8_t> _raw0, _grown0;   // first camera, last update()
 };
 
 }  // namespace spirula

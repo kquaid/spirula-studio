@@ -88,6 +88,17 @@ void projection() {
     check(!active(splat(40, 0, 5, std::log(0.01f)), cells_with(5, 5)), "a splat far outside the view is not active");
 }
 
+void overlay() {
+    std::vector<uint8_t> rgb(4 * 4 * 3, 0);
+    std::vector<uint8_t> raw(4, 0), grown(4, 0);   // 2x2 cells over a 4x4 image
+    raw[0] = grown[0] = 1;
+    grown[1] = 1;
+    draw_change_overlay(rgb, 4, 4, raw, grown, 2, 2);
+    check(rgb[0] > 200, "a changed cell is drawn nearly white");
+    check(rgb[(0 * 4 + 2) * 3] > 60 && rgb[(0 * 4 + 2) * 3] < 140, "a margin cell is drawn faintly");
+    check(rgb[(2 * 4 + 0) * 3] == 0, "other cells are left alone");
+}
+
 void support() {
     PostSplitCameras post = camera();
     check(change_mask_supported(post, 1), "one pinhole camera per image is supported");
@@ -103,6 +114,7 @@ void support() {
 int main() {
     downsample_and_changes();
     rectangles();
+    overlay();
     projection();
     support();
     if (failures) { std::fprintf(stderr, "%d failure(s)\n", failures); return 1; }
