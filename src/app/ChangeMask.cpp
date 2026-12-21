@@ -1,7 +1,7 @@
 #include "app/ChangeMask.h"
 
 #include "core/CameraModel.h"
-#include "nn/io/Image.h"
+#include "external/stb_image.h"
 
 #include <algorithm>
 #include <cmath>
@@ -190,11 +190,11 @@ std::vector<std::vector<float>> ChangeMask::load(const std::vector<std::string>&
 #pragma omp parallel for schedule(dynamic)
     for (long long c = 0; c < (long long)cams; c++) {
         try {
-            const nn::Image img = nn::load_image(paths[(size_t)c]);
-            if (img.empty())
-                throw std::runtime_error("image could not be read: " + paths[(size_t)c]);
-            out[(size_t)c] = box_downsample(img.data.data(), img.width, img.height,
-                                            _gw[(size_t)c], _gh[(size_t)c]);
+            int w = 0, h = 0, channels = 0;
+            stbi_uc* px = stbi_load(paths[(size_t)c].c_str(), &w, &h, &channels, 3);
+            if (!px) throw std::runtime_error("image could not be read: " + paths[(size_t)c]);
+            out[(size_t)c] = box_downsample(px, w, h, _gw[(size_t)c], _gh[(size_t)c]);
+            stbi_image_free(px);
         } catch (...) {
 #pragma omp critical(change_mask_load)
             if (!failure) failure = std::current_exception();
