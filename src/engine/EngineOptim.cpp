@@ -587,6 +587,12 @@ void engine_fused_proj_bwd_optim_step(int step, const OptimConfig& cfg) {
     SplatVisitState visit;
     visit.counters = engine().optim.visit_counters.data_ptr();
     visit.skip_unrendered_reg = cfg.reg_rendered_only;
+    if (engine().optim.active_mask_on) {
+        if (cfg.quantization_level != 0 || cfg.non_sh_optim_bits != 32)
+            throw std::runtime_error(
+                "per-splat freeze needs quantization_level 0 and fp32 optimizer state");
+        visit.active = engine().optim.active_mask.data_ptr();
+    }
 
     auto call_dispatch = [&](auto fn) {
         fn(
@@ -726,6 +732,8 @@ void engine_optim_step(int step, const OptimConfig& cfg) {
     SplatVisitState visit;
     visit.counters = engine().optim.visit_counters.data_ptr();
     visit.skip_unrendered_reg = cfg.reg_rendered_only;
+    if (engine().optim.active_mask_on)
+        throw std::runtime_error("per-splat freeze needs use_fused_proj_bwd_optim");
 
     fused_optim_3dgs_geometry(
         N,

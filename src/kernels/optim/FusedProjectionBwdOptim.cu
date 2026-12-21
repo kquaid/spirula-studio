@@ -3,6 +3,7 @@
 #include "kernels/projection/CameraVariants.cuh"
 
 #include <core/Common.cuh>
+#include <stdexcept>
 
 #include <cooperative_groups.h>
 namespace cg = cooperative_groups;
@@ -160,6 +161,8 @@ inline void launch_fused_projection_bwd_optimizer_3dgs_kernel(
 
     if (N == 0)
         return;
+    if (visit.active != nullptr)
+        throw std::runtime_error("per-splat freeze is not implemented for the CUDA backend");
 
     bool packed = camera_ids.data_ptr() && gaussian_ids.data_ptr();
 

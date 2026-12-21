@@ -875,6 +875,7 @@ void GuiApp::apply_preset(const std::string& preset) {
     fresh.disable_viewer = true;
     fresh.save_full_checkpoint = _keep_full_ckpt;
     fresh.save_sog = _multiframe_session;
+    if (_multiframe_session) fresh.quantization_level = 0;
     _preset = preset;
     _train_presets.file.clear();
     _train_presets.display.clear();
@@ -910,6 +911,7 @@ void GuiApp::apply_user_preset(const TrainPreset& p) {
     fresh.disable_viewer = true;   // as apply_preset: the native viewport
     fresh.save_full_checkpoint = p.cfg.save_full_checkpoint || _keep_full_ckpt;
     fresh.save_sog = p.cfg.save_sog || _multiframe_session;
+    if (_multiframe_session) fresh.quantization_level = 0;
 
     _preset = p.base;
     _train_presets.file = p.path;
@@ -1224,6 +1226,7 @@ void GuiApp::open_dataset(std::string dir, std::string image_dir,
         _cfg.save_sog = _defaults.save_sog = multiframe;
     }
     if (multiframe) {
+        _cfg.quantization_level = _defaults.quantization_level = 0;
         _mf.first_frame = _mf.last_frame = -1;
         _mf.output_dir.clear();
         _mf_range = false;
@@ -9509,6 +9512,16 @@ void GuiApp::draw_multiframe_panel() {
     ui::help_on_hover(msg::mf_freeze_appearance_help);
     ui::Checkbox(msg::mf_pause_regs, &_mf.pause_regularizers);
     ui::help_on_hover(msg::mf_pause_regs_help);
+    ui::Checkbox(msg::mf_freeze_unchanged, &_mf.freeze_unchanged);
+    ui::help_on_hover(msg::mf_freeze_unchanged_help);
+    if (_mf.freeze_unchanged) {
+        ui::InputFloat(msg::mf_change_threshold, &_mf.change_threshold, 0.005f, 0.02f, "%.3f");
+        _mf.change_threshold = std::clamp(_mf.change_threshold, 0.001f, 1.0f);
+        ui::help_on_hover(msg::mf_change_threshold_help);
+        ui::InputInt(msg::mf_change_dilate, &_mf.change_margin);
+        _mf.change_margin = std::clamp(_mf.change_margin, 0, 32);
+        ui::help_on_hover(msg::mf_change_dilate_help);
+    }
     const float bw = ImGui::GetFrameHeight() + 6.0f;
     ImGui::SetNextItemWidth(-bw);
     ui::InputTextWithHintRaw("##mfout", msg::mf_output_hint, &_mf.output_dir);

@@ -10,7 +10,28 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <stdexcept>
+#include <string>
 #include <vector>
+
+
+void engine_set_active_splats(const uint8_t* active, int64_t n) {
+    auto& optim = engine().optim;
+    if (!active) {
+        optim.active_mask_on = false;
+        return;
+    }
+    if (n != engine_get_cur_num_splats())
+        throw std::runtime_error("engine_set_active_splats: mask length " + std::to_string(n) +
+                                 " != live splat count " + std::to_string(engine_get_cur_num_splats()));
+    const int64_t cap = engine_get_max_num_splats();
+    optim.active_mask.resize(PoolSlot::EngActiveMask, cap);
+    std::vector<uint32_t> host((size_t)cap, 1u);   // rows past the live count would train
+    for (int64_t i = 0; i < n; i++) host[(size_t)i] = active[i] ? 1u : 0u;
+    backend::memcpy_sync(optim.active_mask.data_ptr(), host.data(), (size_t)cap * sizeof(uint32_t),
+                         backend::MemcpyKind::HostToDevice);
+    optim.active_mask_on = true;
+}
 
 
 void engine_copy_accum_buffer(TorchTensorView dst) {

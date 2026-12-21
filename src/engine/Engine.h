@@ -513,6 +513,10 @@ void engine_read_view_stats(std::vector<float>& cam_sum, std::vector<uint32_t>& 
 
 int64_t engine_get_cur_num_splats();
 int64_t engine_get_max_num_splats();
+// Per-splat freeze for the fused optimizer: active[i] == 0 leaves splat i's values and
+// Adam moments untouched. n must equal the live splat count; null turns it off.
+// Needs the fp32 optimizer state (quantization_level 0) and the Vulkan backend.
+void engine_set_active_splats(const uint8_t* active, int64_t n);
 int engine_get_num_sh();   // float3 per features_sh row: SH bands, then lobes
 int engine_get_sb_lobes();
 

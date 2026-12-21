@@ -104,6 +104,7 @@ struct FpboParams {
     float* densify_score;  // optional output (has_densify_score)
     int* steps;            // per-splat steps (has_steps)
     uint* visit_counters;  // per-splat render counters (has_visit)
+    uint* active;          // freeze mask, 0 = frozen (has_active)
     // learning rates + regularizer weights (already divided by N host-side)
     float4* depth_states;
     float* depth_information;
@@ -143,7 +144,7 @@ struct FpboParams {
     uint32_t has_visit;
     uint32_t skip_unrendered_reg;
     uint32_t sb_base; // float3 coefficient of the first lobe in a row
-    uint32_t _pad0;
+    uint32_t has_active;
 };
 
 [ForceInline]
@@ -229,6 +230,11 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
     uint block_id = wg.y * p.wgs_per_row + wg.x;
     uint gid = block_id * 256 + tid;
     bool inside = gid < p.N;
+    // A frozen splat does no gradient work and no update, so its values and Adam
+    // moments stay as they were. fp32 state only: the quantized path stages
+    // through barriers that every thread must reach.
+    if (kLevel == 0 && p.has_active != 0 && inside && p.active[gid] == 0)
+        return;
     // Grid-fold tail: block_id can pad past the last quant block, so bounds
     // writes below are blk_ok-gated (optimizer.slang convention).
     bool blk_ok = block_id < (p.N + 255u) / 256u;

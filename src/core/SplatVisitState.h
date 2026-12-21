@@ -16,6 +16,9 @@
 struct SplatVisitState {
     uint32_t* counters           = nullptr;  // [N], null = off
     bool      skip_unrendered_reg = false;   // per-splat regularizers only on rendered splats
+    // Freeze mask, [N]: 0 skips the splat's gradient work and every update, so its
+    // values and Adam moments stay as they were. Null trains all. Vulkan fp32 only.
+    uint32_t* active             = nullptr;
 };
 
 SS_VISIT_FN uint32_t visit_step(uint32_t c, bool rendered) {

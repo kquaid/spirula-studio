@@ -21,6 +21,9 @@ struct MultiframeSettings {
     float motion_lr_scale = 1.0f;    // extra, for positions and rotations only
     bool freeze_appearance = true;   // PPISP and bilateral grid stop learning after frame 1
     bool pause_regularizers = true;  // per-splat colour, SH and shape terms off after frame 1
+    bool freeze_unchanged = true;    // only splats touching a changed image area train
+    float change_threshold = 0.03f;  // colour difference that counts as a change, 0..1
+    int change_margin = 3;           // cells (8 px) grown around every change
     std::string output_dir;          // empty: <root>/multiframe_out
 };
 

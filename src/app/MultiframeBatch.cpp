@@ -1,3 +1,4 @@
+#include "app/ChangeMask.h"
 #include "app/MultiframeBatch.h"
 
 #include "checkpoint/SogWriter.h"
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -122,6 +124,39 @@ void log_quality(TrainerSession& s, int frame, const std::vector<float>& psnr) {
     std::snprintf(tail, sizeof tail, "%.2f", mean(psnr.size() - w));
     s.log(lfmt(lmsg::mf_frame_quality, {(long long)frame, head, tail}));
 }
+
+// The live splats' placement, for working out which ones a change touches.
+// Caller holds engine_mutex.
+SplatGeometry capture_geometry() {
+    SplatGeometry g;
+    const int64_t cap = engine_get_max_num_splats();
+    g.n = engine_get_cur_num_splats();
+    g.means.resize((size_t)cap * 3);
+    g.quats.resize((size_t)cap * 4);
+    g.scales.resize((size_t)cap * 3);
+    std::vector<float> opacities((size_t)cap), dc((size_t)cap * 3);
+    auto view = [](std::vector<float>& v, std::vector<int64_t> shape) -> TorchTensorView {
+        return {(uint64_t)(uintptr_t)v.data(), (uint32_t)sizeof(float), std::move(shape)};
+    };
+    engine_copy_splats_to_host(view(g.means, {cap, 3}), view(g.quats, {cap, 4}),
+                               view(g.scales, {cap, 3}), view(opacities, {cap, 1}),
+                               view(dc, {cap, 3}), TorchTensorView{0, (uint32_t)sizeof(float), {}});
+    g.means.resize((size_t)g.n * 3);
+    g.quats.resize((size_t)g.n * 4);
+    g.scales.resize((size_t)g.n * 3);
+    return g;
+}
+
+// Lifts the freeze mask however the batch ends.
+struct MaskGuard {
+    TrainerSession& s;
+    bool on = false;
+    ~MaskGuard() {
+        if (!on) return;
+        std::lock_guard<std::mutex> lk(s.engine_mutex);
+        engine_set_active_splats(nullptr, 0);
+    }
+};
 
 void check_frame_files(const TrainerSession& s, int n) {
     for (const auto* files : {&s.ds.image_filenames, &s.ds.depth_filenames, &s.ds.normal_filenames})
@@ -252,6 +287,21 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
     const TrainConfig refine = multiframe_refine_config(s.cfg, m);
     s.cfg.save_sog = false;   // each frame is exported here, not by train()
     SogExporter exporter(s);
+
+    std::unique_ptr<ChangeMask> change;
+    MaskGuard mask{s};
+    if (m.freeze_unchanged) {
+        if (s.cfg.quantization_level != 0) {
+            s.log(lmsg::mf_freeze_off_quant.get());
+        } else if (!change_mask_supported(s.post, s.ds.image_filenames.size())) {
+            s.log(lmsg::mf_freeze_off_cameras.get());
+        } else {
+            ChangeMaskSettings cs;
+            cs.threshold = m.change_threshold;
+            cs.dilate_cells = std::max(m.change_margin, 0);
+            change.reset(new ChangeMask(s.post, cs));
+        }
+    }
     fs::path current = opened;
     int done = 0;
     for (int i = 0; i < total; i++) {
@@ -278,11 +328,31 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
             std::error_code ec;
             fs::copy_file(out / "run" / "scene_transform.json", out / "scene_transform.json",
                           fs::copy_options::overwrite_existing, ec);
+            if (change) change->observe(s.ds.image_filenames);
         } else {
             // The step counter keeps running so Adam's bias correction and every
             // step-keyed schedule continue where the last frame stopped.
             s.start_step = s.cur_step.load();
             s.cfg.num_iterations = s.start_step + std::max(1, m.frame_iterations);
+        }
+
+        if (change && i > 0) {
+            SplatGeometry geo;
+            {
+                std::lock_guard<std::mutex> lk(s.engine_mutex);
+                geo = capture_geometry();
+            }
+            const std::vector<uint8_t> active = change->update(s.ds.image_filenames, geo);
+            int64_t trained = 0;
+            for (uint8_t a : active) trained += a;
+            {
+                std::lock_guard<std::mutex> lk(s.engine_mutex);
+                engine_set_active_splats(active.data(), geo.n);
+                mask.on = true;
+            }
+            char pct[32];
+            std::snprintf(pct, sizeof pct, "%.1f", 100.0 * (double)trained / (double)std::max<int64_t>(geo.n, 1));
+            s.log(lfmt(lmsg::mf_active_splats, {(long long)n, (long long)trained, (long long)geo.n, pct}));
         }
 
         std::vector<float> psnr;
