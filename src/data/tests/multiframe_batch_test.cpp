@@ -131,6 +131,24 @@ void refine_config() {
           "both can be switched off to compare");
 }
 
+void recycling() {
+    TrainConfig base;
+    spirula::MultiframeSettings m;
+    m.recycle_every = 10;
+    m.recycle_fraction = 0.02f;
+    TrainConfig c = spirula::multiframe_refine_config(base, m);
+    check(c.refine_every >= (1 << 20), "relocation is off until recycling asks for it");
+    spirula::multiframe_recycle_config(c, m);
+    check(c.refine_every == 10, "recycling relocates on the chosen cadence");
+    check(c.refine_stop_iter >= (1 << 20) && c.refine_stop_num_iter == 0 && c.refine_start_iter == 0,
+          "and the step counter, far past a normal run's, never closes the window");
+    check(c.use_revised_densification && c.dead_criterion == "opacity", "dead means faded, as the host reads it");
+    check(c.max_split_fraction == 0.02f, "the round is capped");
+    m.recycle_fraction = 5.0f;
+    spirula::multiframe_recycle_config(c, m);
+    check(c.max_split_fraction <= 0.5f, "an absurd cap is clamped");
+}
+
 void rebase() {
     spirula::TrainerSession s;
     const fs::path root = fs::temp_directory_path() / "mf_rebase";
@@ -154,6 +172,7 @@ int main() {
     frame_discovery();
     padded_folders();
     refine_config();
+    recycling();
     rebase();
     if (failures) { std::fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     std::printf("multiframe_batch_test: ok\n");

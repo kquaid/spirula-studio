@@ -24,6 +24,7 @@ struct SplatGeometry {         // engine space; scales are log
     std::vector<float> means;    // [n, 3]
     std::vector<float> quats;    // [n, 4], (w, x, y, z)
     std::vector<float> scales;   // [n, 3]
+    std::vector<float> opacities;   // [n], logit; optional, not read by active_splats
 };
 
 // Integral image over a camera's changed cells, for O(1) rectangle queries.

@@ -2242,6 +2242,21 @@ SS_MSG(mf_freeze_off_quant,
     RU("Заморозка отдельных сплатов выключена: нужен quantization_level 0 с первого кадра"),
     TR("Splat başına dondurma kapalı: ilk kareden itibaren quantization_level 0 gerekir"));
 
+SS_MSG(mf_recycled,
+    EN("Frame {0}: {1} dead splats moved onto active ones"),
+    JA("フレーム {0}: 不要なスプラット {1} 個を有効なスプラットの位置へ移しました"),
+    ZH_HANS("第 {0} 帧：{1} 个失效 splat 已移到活跃 splat 处"),
+    ZH_HANT("第 {0} 幀：{1} 個失效 splat 已移到活躍 splat 處"),
+    KO("프레임 {0}: 죽은 스플랫 {1}개를 활성 스플랫 쪽으로 옮겼습니다"),
+    DE("Frame {0}: {1} tote Splats auf aktive verschoben"),
+    FR("Image {0} : {1} splats morts déplacés sur des splats actifs"),
+    ES("Fotograma {0}: {1} splats muertos movidos sobre splats activos"),
+    PT("Quadro {0}: {1} splats mortos movidos para splats ativos"),
+    IT("Frame {0}: {1} splat morti spostati su splat attivi"),
+    NL("Frame {0}: {1} dode splats naar actieve splats verplaatst"),
+    RU("Кадр {0}: {1} мёртвых сплатов перенесено на активные"),
+    TR("Kare {0}: {1} ölü splat etkin splat'lerin üzerine taşındı"));
+
 SS_MSG(mf_batch_done,
     EN("Multiframe batch finished: {0} frames"),
     JA("マルチフレームバッチが完了しました: {0} フレーム"),

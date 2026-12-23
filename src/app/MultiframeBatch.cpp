@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -136,7 +137,9 @@ SplatGeometry capture_geometry() {
     g.means.resize((size_t)cap * 3);
     g.quats.resize((size_t)cap * 4);
     g.scales.resize((size_t)cap * 3);
-    std::vector<float> opacities((size_t)cap), dc((size_t)cap * 3);
+    g.opacities.resize((size_t)cap);
+    std::vector<float>& opacities = g.opacities;
+    std::vector<float> dc((size_t)cap * 3);
     auto view = [](std::vector<float>& v, std::vector<int64_t> shape) -> TorchTensorView {
         return {(uint64_t)(uintptr_t)v.data(), (uint32_t)sizeof(float), std::move(shape)};
     };
@@ -146,6 +149,7 @@ SplatGeometry capture_geometry() {
     g.means.resize((size_t)g.n * 3);
     g.quats.resize((size_t)g.n * 4);
     g.scales.resize((size_t)g.n * 3);
+    g.opacities.resize((size_t)g.n);
     return g;
 }
 
@@ -275,6 +279,16 @@ TrainConfig multiframe_refine_config(const TrainConfig& base, const MultiframeSe
     return c;
 }
 
+void multiframe_recycle_config(TrainConfig& c, const MultiframeSettings& m) {
+    c.refine_every = std::max(1, m.recycle_every);
+    c.refine_start_iter = 0;
+    c.refine_stop_iter = 1 << 28;
+    c.refine_stop_num_iter = 0;
+    c.use_revised_densification = true;
+    c.dead_criterion = "opacity";   // the host marks dead splats active by opacity alone
+    c.max_split_fraction = std::clamp(m.recycle_fraction, 0.0005f, 0.5f);
+}
+
 void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
                     const MultiframeHooks& h, const TrainerCallbacks& cb) {
     fs::path opened = fs::absolute(s.cfg.data).lexically_normal();
@@ -295,7 +309,7 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
     s.log(lfmt(lmsg::mf_batch_start, {(long long)total, (long long)frames.front().number,
                                       (long long)frames.back().number, out.string()}));
 
-    const TrainConfig refine = multiframe_refine_config(s.cfg, m);
+    TrainConfig refine = multiframe_refine_config(s.cfg, m);
     s.cfg.save_sog = false;   // each frame is exported here, not by train()
     SogExporter exporter(s);
 
@@ -313,6 +327,9 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
             change.reset(new ChangeMask(s.post, cs));
         }
     }
+    const bool recycle = change && m.recycle_spare;
+    if (recycle) multiframe_recycle_config(refine, m);
+    const int idle_every = 1 << 28;   // relocation never comes due
     fs::path current = opened;
     int done = 0;
     for (int i = 0; i < total; i++) {
@@ -353,9 +370,19 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
                 std::lock_guard<std::mutex> lk(s.engine_mutex);
                 geo = capture_geometry();
             }
-            const std::vector<uint8_t> active = change->update(s.ds.image_filenames, geo);
+            std::vector<uint8_t> active = change->update(s.ds.image_filenames, geo);
+            int64_t sources = 0;
+            for (uint8_t a : active) sources += a;
+            if (recycle) {
+                // Dead splats join the active set so a relocated one trains.
+                const float dead = std::log(s.cfg.min_opacity / (1.0f - s.cfg.min_opacity));
+                for (int64_t k = 0; k < geo.n; k++)
+                    if (geo.opacities[(size_t)k] <= dead) active[(size_t)k] = 1;
+            }
             int64_t trained = 0;
             for (uint8_t a : active) trained += a;
+            // Relocation needs something to split from; with no active source it stays off.
+            s.cfg.refine_every = (recycle && sources > 0) ? refine.refine_every : idle_every;
             {
                 std::lock_guard<std::mutex> lk(s.engine_mutex);
                 engine_set_active_splats(active.data(), geo.n);
@@ -374,15 +401,20 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
         }
 
         std::vector<float> psnr;
+        double relocated = 0;
         TrainerCallbacks frame_cb = cb;
         frame_cb.on_step = [&](const TrainerProgress& p) {
             if (cb.on_step) cb.on_step(p);
             const auto it = p.losses.find("psnr");
             if (it != p.losses.end()) psnr.push_back(it->second);
+            const auto moved = p.losses.find("num_relocated");
+            if (moved != p.losses.end()) relocated += moved->second;
         };
         s.train(frame_cb);
         if (s.stop_requested.load()) break;
         log_quality(s, n, psnr);
+        if (recycle && i > 0)
+            s.log(lfmt(lmsg::mf_recycled, {(long long)n, (long long)std::llround(relocated)}));
 
         const fs::path tmp = out / "tmp";
         {

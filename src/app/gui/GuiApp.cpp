@@ -9521,6 +9521,13 @@ void GuiApp::draw_multiframe_panel() {
         ui::InputInt(msg::mf_change_dilate, &_mf.change_margin);
         _mf.change_margin = std::clamp(_mf.change_margin, 0, 32);
         ui::help_on_hover(msg::mf_change_dilate_help);
+        ui::Checkbox(msg::mf_recycle, &_mf.recycle_spare);
+        ui::help_on_hover(msg::mf_recycle_help);
+        if (_mf.recycle_spare) {
+            ui::InputFloat(msg::mf_recycle_fraction, &_mf.recycle_fraction, 0.005f, 0.02f, "%.3f");
+            _mf.recycle_fraction = std::clamp(_mf.recycle_fraction, 0.0005f, 0.5f);
+            ui::help_on_hover(msg::mf_recycle_fraction_help);
+        }
     }
     const float bw = ImGui::GetFrameHeight() + 6.0f;
     ImGui::SetNextItemWidth(-bw);

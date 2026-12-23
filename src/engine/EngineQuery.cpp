@@ -27,10 +27,25 @@ void engine_set_active_splats(const uint8_t* active, int64_t n) {
     const int64_t cap = engine_get_max_num_splats();
     optim.active_mask.resize(PoolSlot::EngActiveMask, cap);
     std::vector<uint32_t> host((size_t)cap, 1u);   // rows past the live count would train
-    for (int64_t i = 0; i < n; i++) host[(size_t)i] = active[i] ? 1u : 0u;
+    std::vector<float> weight((size_t)cap, 1.0f);
+    for (int64_t i = 0; i < n; i++) {
+        host[(size_t)i] = active[i] ? 1u : 0u;
+        weight[(size_t)i] = active[i] ? 1.0f : 0.0f;
+    }
     backend::memcpy_sync(optim.active_mask.data_ptr(), host.data(), (size_t)cap * sizeof(uint32_t),
                          backend::MemcpyKind::HostToDevice);
+    optim.active_weight.resize(PoolSlot::EngActiveWeight, cap);
+    backend::memcpy_sync(optim.active_weight.data_ptr(), weight.data(), (size_t)cap * sizeof(float),
+                         backend::MemcpyKind::HostToDevice);
     optim.active_mask_on = true;
+
+    // A new mask starts a new round of relocation: the error the splats piled up
+    // before it belongs to the last frame.
+    if (optim.accum_buffer.data_ptr())
+        backend::memset_sync(optim.accum_buffer.data_ptr(), 0, (size_t)cap * sizeof(float2));
+    if (optim.densify_oversize.data_ptr())
+        backend::memset_sync(optim.densify_oversize.data_ptr(), 0, (size_t)cap * sizeof(float));
+    optim.densify_sample_score = DeviceVector<float2>();
 }
 
 

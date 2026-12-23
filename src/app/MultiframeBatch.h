@@ -24,6 +24,9 @@ struct MultiframeSettings {
     bool freeze_unchanged = true;    // only splats touching a changed image area train
     float change_threshold = 0.03f;  // colour difference that counts as a change, 0..1
     int change_margin = 3;           // cells (8 px) grown around every change
+    bool recycle_spare = true;       // move dead splats onto the busiest active ones
+    float recycle_fraction = 0.01f;  // most splats relocated in one round
+    int recycle_every = 10;          // steps between rounds
     std::string output_dir;          // empty: <root>/multiframe_out
 };
 
@@ -50,6 +53,10 @@ std::vector<MultiframeFrame> multiframe_frames(const std::string& root, int firs
 
 // The config every frame after the first trains with.
 TrainConfig multiframe_refine_config(const TrainConfig& base, const MultiframeSettings& m);
+
+// Relocation inside the frame: every few steps the dead splats are moved onto
+// active ones, the way normal training reuses them, without adding any.
+void multiframe_recycle_config(TrainConfig& c, const MultiframeSettings& m);
 
 // Runs the batch on `s`, which has parsed the first frame's folder but not
 // set up its engine. Returns early, without that frame's outputs, when

@@ -127,6 +127,7 @@ enum class SaveClass : uint8_t {
   X(EngBiasCorrectionSteps         , "eng.bias_correction_steps",         Splat    , Resume) \
   X(EngVisitCounters               , "eng.visit_counters",                Splat    , Resume) \
   X(EngActiveMask                  , "eng.active_mask",                   Splat    , Never) \
+  X(EngActiveWeight                , "eng.active_weight",                 Splat    , Never) \
   X(EngProjectiveState, "eng.projective_state", Splat, Resume) \
   X(EngProjectiveInformation, "eng.projective_information", Splat, Resume) \
   X(EngProjectiveAngularBound, "eng.projective_angular_bound", Splat, Never) \

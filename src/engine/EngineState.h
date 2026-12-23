@@ -287,6 +287,7 @@ struct SplatOptim {
     DeviceVector<int32_t>  bias_correction_steps;  // [max_N], or empty
     DeviceVector<uint32_t> visit_counters;         // [max_N]; core/SplatVisitState.h
     DeviceVector<uint32_t> active_mask;            // [max_N]; engine_set_active_splats
+    DeviceVector<float>    active_weight;          // [max_N]; the mask as 1/0 for relocation
     bool                   active_mask_on = false;
     // accum_buffer with DensifyConfig::final_score_power applied to lane 0.
     // Empty when that power is 1, which is when accum_buffer IS the score.

@@ -325,11 +325,12 @@ int engine_densify_step(int step, int max_steps, const DensifyConfig& cfg) {
         dv_oversize = DeviceVector<float>();
     }
 
-    // Clip large splats. With the soft penalty on, the hard clip is a
-    // backstop the split draw below can pay for in the same step; running it
-    // every step instead leaves the penalty no room to balance against.
-    const bool clip_now = !cfg.clip_screen_size_at_refine
-        || cfg.refine_every <= 0 || (step % cfg.refine_every) == 0;
+    // Clip large splats. With the soft penalty on, the hard clip is a backstop the
+    // split draw below can pay for in the same step; every step leaves the penalty
+    // no room to balance against. A freeze mask forbids it: it would resize frozen splats.
+    const bool clip_now = !engine().optim.active_mask_on &&
+        (!cfg.clip_screen_size_at_refine
+         || cfg.refine_every <= 0 || (step % cfg.refine_every) == 0);
     if (clip_now &&
         (std::isfinite(cfg.max_screen_size) || std::isfinite(cfg.max_world_size))) {
         densify_clip_scale_tensor(
@@ -454,6 +455,17 @@ int engine_densify_step(int step, int max_steps, const DensifyConfig& cfg) {
         region.weight = DeviceVector<float>();
     }
 
+    // With a freeze mask only the active splats may be drawn as relocation
+    // sources, so a frozen splat is never split.
+    if (do_densify && use_revised && engine().optim.active_mask_on) {
+        auto& score = engine().optim.densify_sample_score;
+        if (score.data_ptr() == nullptr) {
+            score.resize(PoolSlot::EngDensifySampleScore, max_num_splats);
+            densify_clip_score_tensor(cur_num_splats, dv_accum_buf, 1.0f, 1.0f, score);
+        }
+        densify_scale_score_tensor(cur_num_splats, engine().optim.active_weight, score);
+    }
+
     int num_added = 0;
     const int64_t split_budget = cfg.max_split_fraction < 1.0f
         ? std::max<int64_t>(1, (int64_t)(cfg.max_split_fraction * (float)cur_num_splats))
@@ -510,6 +522,7 @@ int engine_densify_step(int step, int max_steps, const DensifyConfig& cfg) {
         // Add more splats
         int64_t n_target = densify_target(cfg, cur_num_splats, densify_cap_at(cfg, step, max_num_splats));
         num_added = (int)std::max((int64_t)0, n_target - cur_num_splats);
+        if (engine().optim.active_mask_on) num_added = 0;   // the count stays fixed
         if (split_budget > 0)
             num_added = (int)std::max<int64_t>(0, std::min<int64_t>(num_added, split_budget - num_relocated));
         if (num_added > 0) {
