@@ -153,6 +153,35 @@ SplatGeometry capture_geometry() {
     return g;
 }
 
+// Renders every camera with the current splats against the new frame's images and
+// feeds each pair to `mask`. Returns the wrong pixels over all cameras.
+int64_t measure_errors(TrainerSession& s, ChangeMask& mask) {
+    int64_t wrong = 0;
+    const int sh_deg = s.cur_step.load() / std::max(s.cfg.sh_degree_warmup_every, 1);
+    const EngineStepConfig step_cfg = build_step_config(s.cfg, s.st, s.cur_step.load());
+    std::vector<float> render, gt;
+    for (size_t c = 0; c < s.ds.image_filenames.size(); c++) {
+        std::lock_guard<std::mutex> lk(s.engine_mutex);
+        engine_preview_forward((int)c, s.cfg.primitive, sh_deg, s.cfg.packed, true, step_cfg, 0, nullptr);
+        const auto shape = engine_get_render_rgb_shape();
+        const int64_t B = std::get<0>(shape), H = std::get<1>(shape), W = std::get<2>(shape),
+                      C = std::get<3>(shape);
+        if (B != 1 || H <= 0 || W <= 0 || C < 3) continue;
+        const size_t len = (size_t)(H * W * C);
+        render.resize(len);
+        gt.resize(len);
+        auto view = [&](std::vector<float>& v) {
+            return TorchTensorView{(uint64_t)(uintptr_t)v.data(), (uint32_t)sizeof(float), {B, H, W, C}};
+        };
+        const TorchTensorView none{0, 0, {}};
+        engine_copy_render_to_host(view(render), none, none, none, none);
+        engine_copy_gt_rgb_to_host(view(gt));
+        wrong += mask.add_camera(c, render.data(), gt.data(), (int)W, (int)H, (int)C, false);
+        if (s.stop_requested.load()) break;
+    }
+    return wrong;
+}
+
 // Best effort: a missing preview is not worth stopping a batch for.
 void write_png(const fs::path& path, const std::vector<uint8_t>& rgb, int w, int h) {
     size_t len = 0;
@@ -285,7 +314,8 @@ void multiframe_recycle_config(TrainConfig& c, const MultiframeSettings& m) {
     c.refine_stop_iter = 1 << 28;
     c.refine_stop_num_iter = 0;
     c.use_revised_densification = true;
-    c.dead_criterion = "opacity";   // the host marks dead splats active by opacity alone
+    c.dead_criterion = "opacity";   // spare = at or below min_opacity
+    c.min_opacity = std::clamp(m.spare_opacity, 0.005f, 0.5f);
     c.max_split_fraction = std::clamp(m.recycle_fraction, 0.0005f, 0.5f);
 }
 
@@ -323,7 +353,7 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
         } else {
             ChangeMaskSettings cs;
             cs.threshold = m.change_threshold;
-            cs.dilate_cells = std::max(m.change_margin, 0);
+            cs.margin_px = std::max(m.change_margin, 0);
             change.reset(new ChangeMask(s.post, cs));
         }
     }
@@ -356,7 +386,6 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
             std::error_code ec;
             fs::copy_file(out / "run" / "scene_transform.json", out / "scene_transform.json",
                           fs::copy_options::overwrite_existing, ec);
-            if (change) change->observe(s.ds.image_filenames);
         } else {
             // The step counter keeps running so Adam's bias correction and every
             // step-keyed schedule continue where the last frame stopped.
@@ -370,14 +399,20 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
                 std::lock_guard<std::mutex> lk(s.engine_mutex);
                 geo = capture_geometry();
             }
-            std::vector<uint8_t> active = change->update(s.ds.image_filenames, geo);
+            change->begin(geo);
+            const int64_t wrong = measure_errors(s, *change);
+            std::vector<uint8_t> active = change->active();
             int64_t sources = 0;
             for (uint8_t a : active) sources += a;
+            s.log(lfmt(lmsg::mf_wrong_pixels, {(long long)n, (long long)wrong}));
             if (recycle) {
-                // Dead splats join the active set so a relocated one trains.
-                const float dead = std::log(s.cfg.min_opacity / (1.0f - s.cfg.min_opacity));
+                // Spare splats join the active set so a relocated one trains.
+                const float sp = std::clamp(m.spare_opacity, 0.005f, 0.5f);
+                const float dead = std::log(sp / (1.0f - sp));
+                int64_t spare = 0;
                 for (int64_t k = 0; k < geo.n; k++)
-                    if (geo.opacities[(size_t)k] <= dead) active[(size_t)k] = 1;
+                    if (geo.opacities[(size_t)k] <= dead) { active[(size_t)k] = 1; spare++; }
+                s.log(lfmt(lmsg::mf_spare_splats, {(long long)n, (long long)spare}));
             }
             int64_t trained = 0;
             for (uint8_t a : active) trained += a;

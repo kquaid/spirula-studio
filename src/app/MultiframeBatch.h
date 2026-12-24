@@ -22,10 +22,11 @@ struct MultiframeSettings {
     bool freeze_appearance = true;   // PPISP and bilateral grid stop learning after frame 1
     bool pause_regularizers = true;  // per-splat colour, SH and shape terms off after frame 1
     bool freeze_unchanged = true;    // only splats touching a changed image area train
-    float change_threshold = 0.03f;  // colour difference that counts as a change, 0..1
-    int change_margin = 3;           // cells (8 px) grown around every change
-    bool recycle_spare = true;       // move dead splats onto the busiest active ones
-    float recycle_fraction = 0.01f;  // most splats relocated in one round
+    float change_threshold = 0.08f;  // render-vs-image colour error that counts as wrong, 0..1
+    int change_margin = 3;           // pixels grown around every wrong pixel
+    bool recycle_spare = true;       // move spare splats onto the worst-fitting ones
+    float spare_opacity = 0.05f;     // splats at or below this opacity are spare
+    float recycle_fraction = 0.05f;  // most splats relocated in one round
     int recycle_every = 10;          // steps between rounds
     std::string output_dir;          // empty: <root>/multiframe_out
 };

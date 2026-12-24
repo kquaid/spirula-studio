@@ -9519,11 +9519,14 @@ void GuiApp::draw_multiframe_panel() {
         _mf.change_threshold = std::clamp(_mf.change_threshold, 0.001f, 1.0f);
         ui::help_on_hover(msg::mf_change_threshold_help);
         ui::InputInt(msg::mf_change_dilate, &_mf.change_margin);
-        _mf.change_margin = std::clamp(_mf.change_margin, 0, 32);
+        _mf.change_margin = std::clamp(_mf.change_margin, 0, 64);
         ui::help_on_hover(msg::mf_change_dilate_help);
         ui::Checkbox(msg::mf_recycle, &_mf.recycle_spare);
         ui::help_on_hover(msg::mf_recycle_help);
         if (_mf.recycle_spare) {
+            ui::InputFloat(msg::mf_spare_opacity, &_mf.spare_opacity, 0.01f, 0.05f, "%.3f");
+            _mf.spare_opacity = std::clamp(_mf.spare_opacity, 0.005f, 0.5f);
+            ui::help_on_hover(msg::mf_spare_opacity_help);
             ui::InputFloat(msg::mf_recycle_fraction, &_mf.recycle_fraction, 0.005f, 0.02f, "%.3f");
             _mf.recycle_fraction = std::clamp(_mf.recycle_fraction, 0.0005f, 0.5f);
             ui::help_on_hover(msg::mf_recycle_fraction_help);

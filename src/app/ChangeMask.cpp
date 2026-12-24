@@ -4,76 +4,43 @@
 #include "external/stb_image.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <exception>
-#include <stdexcept>
 
 namespace spirula {
 
-std::vector<float> box_downsample(const uint8_t* rgb, int w, int h, int gw, int gh) {
-    std::vector<float> out((size_t)gw * gh * 3, 0.0f);
-    for (int gy = 0; gy < gh; gy++) {
-        const int y0 = (int)((int64_t)gy * h / gh);
-        const int y1 = std::max(y0 + 1, (int)((int64_t)(gy + 1) * h / gh));
-        for (int gx = 0; gx < gw; gx++) {
-            const int x0 = (int)((int64_t)gx * w / gw);
-            const int x1 = std::max(x0 + 1, (int)((int64_t)(gx + 1) * w / gw));
-            double sum[3] = {0, 0, 0};
-            for (int y = y0; y < y1 && y < h; y++)
-                for (int x = x0; x < x1 && x < w; x++)
-                    for (int c = 0; c < 3; c++) sum[c] += rgb[((size_t)y * w + x) * 3 + c];
-            const double n = (double)(std::min(y1, h) - y0) * (std::min(x1, w) - x0);
-            for (int c = 0; c < 3; c++)
-                out[((size_t)gy * gw + gx) * 3 + c] = n > 0 ? (float)(sum[c] / n / 255.0) : 0.0f;
+namespace {
+
+float srgb_encode(float v) {
+    v = std::clamp(v, 0.0f, 1.0f);
+    return v <= 0.0031308f ? 12.92f * v : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+}
+
+}  // namespace
+
+std::vector<uint8_t> error_mask(const float* render, const float* gt, int w, int h, int channels,
+                                float threshold, bool linear) {
+    std::vector<uint8_t> out((size_t)w * h, 0);
+    const int c = std::min(channels, 3);
+    std::array<float, 1025> lut{};
+    if (linear)
+        for (size_t i = 0; i < lut.size(); i++) lut[i] = srgb_encode((float)i / 1024.0f);
+    for (size_t p = 0; p < out.size(); p++) {
+        float d = 0.0f;
+        bool bad = false;
+        for (int k = 0; k < c; k++) {
+            float r = render[p * channels + k];
+            const float g = gt[p * channels + k];
+            if (!std::isfinite(r) || !std::isfinite(g)) { bad = true; break; }
+            if (linear) r = lut[(size_t)(std::clamp(r, 0.0f, 1.0f) * 1024.0f + 0.5f)];
+            d += std::fabs(r - g);
         }
+        out[p] = (bad || d / (float)std::max(c, 1) > threshold) ? 1 : 0;
     }
     return out;
 }
 
-std::vector<uint8_t> changed_cells(const std::vector<float>& a, const std::vector<float>& b,
-                                   int gw, int gh, float threshold, int dilate) {
-    std::vector<uint8_t> hit((size_t)gw * gh, 0);
-    for (size_t i = 0; i < hit.size(); i++) {
-        float d = 0;
-        for (int c = 0; c < 3; c++) d = std::max(d, std::fabs(a[i * 3 + c] - b[i * 3 + c]));
-        hit[i] = d > threshold ? 1 : 0;
-    }
-    if (dilate <= 0) return hit;
-
-    // Separable max filter: rows, then columns.
-    std::vector<uint8_t> rows(hit.size(), 0), out(hit.size(), 0);
-    for (int y = 0; y < gh; y++)
-        for (int x = 0; x < gw; x++) {
-            uint8_t v = 0;
-            for (int k = std::max(0, x - dilate); k <= std::min(gw - 1, x + dilate) && !v; k++)
-                v = hit[(size_t)y * gw + k];
-            rows[(size_t)y * gw + x] = v;
-        }
-    for (int y = 0; y < gh; y++)
-        for (int x = 0; x < gw; x++) {
-            uint8_t v = 0;
-            for (int k = std::max(0, y - dilate); k <= std::min(gh - 1, y + dilate) && !v; k++)
-                v = rows[(size_t)k * gw + x];
-            out[(size_t)y * gw + x] = v;
-        }
-    return out;
-}
-
-void draw_change_overlay(std::vector<uint8_t>& rgb, int w, int h, const std::vector<uint8_t>& raw,
-                         const std::vector<uint8_t>& grown, int gw, int gh) {
-    for (int y = 0; y < h; y++) {
-        const size_t cy = (size_t)std::min(gh - 1, (int)((int64_t)y * gh / h));
-        for (int x = 0; x < w; x++) {
-            const size_t cell = cy * gw + (size_t)std::min(gw - 1, (int)((int64_t)x * gw / w));
-            const int mix = raw[cell] ? 217 : grown[cell] ? 102 : 0;   // of 255
-            if (!mix) continue;
-            uint8_t* px = &rgb[((size_t)y * w + x) * 3];
-            for (int c = 0; c < 3; c++) px[c] = (uint8_t)((px[c] * (255 - mix) + 255 * mix) / 255);
-        }
-    }
-}
-
-ChangeGrid make_change_grid(const std::vector<uint8_t>& cells, int w, int h) {
+ChangeGrid make_change_grid(const std::vector<uint8_t>& mask, int w, int h) {
     ChangeGrid g;
     g.w = w;
     g.h = h;
@@ -81,7 +48,7 @@ ChangeGrid make_change_grid(const std::vector<uint8_t>& cells, int w, int h) {
     for (int y = 0; y < h; y++) {
         uint32_t row = 0;
         for (int x = 0; x < w; x++) {
-            row += cells[(size_t)y * w + x];
+            row += mask[(size_t)y * w + x];
             g.integral[(size_t)(y + 1) * (w + 1) + (x + 1)] =
                 g.integral[(size_t)y * (w + 1) + (x + 1)] + row;
         }
@@ -99,6 +66,33 @@ bool grid_touched(const ChangeGrid& g, float u0, float v0, float u1, float v1) {
     return at(y1, x1) + at(y0, x0) > at(y0, x1) + at(y1, x0);
 }
 
+std::vector<uint8_t> grow_mask(const std::vector<uint8_t>& mask, int w, int h, int margin) {
+    if (margin <= 0) return mask;
+    const ChangeGrid g = make_change_grid(mask, w, h);
+    std::vector<uint8_t> out((size_t)w * h, 0);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            out[(size_t)y * w + x] =
+                grid_touched(g, (float)(x - margin), (float)(y - margin), (float)(x + margin + 1),
+                             (float)(y + margin + 1))
+                    ? 1 : 0;
+    return out;
+}
+
+void draw_change_overlay(std::vector<uint8_t>& rgb, int w, int h, const std::vector<uint8_t>& raw,
+                         const std::vector<uint8_t>& grown, int mw, int mh) {
+    for (int y = 0; y < h; y++) {
+        const size_t my = (size_t)std::min(mh - 1, (int)((int64_t)y * mh / h));
+        for (int x = 0; x < w; x++) {
+            const size_t i = my * mw + (size_t)std::min(mw - 1, (int)((int64_t)x * mw / w));
+            const int mix = raw[i] ? 217 : grown[i] ? 102 : 0;   // of 255
+            if (!mix) continue;
+            uint8_t* px = &rgb[((size_t)y * w + x) * 3];
+            for (int c = 0; c < 3; c++) px[c] = (uint8_t)((px[c] * (255 - mix) + 255 * mix) / 255);
+        }
+    }
+}
+
 bool change_mask_supported(const PostSplitCameras& post, size_t image_count) {
     if (post.any_warp || post.n_post <= 0 || (size_t)post.n_post != image_count) return false;
     const size_t n = (size_t)post.n_post;
@@ -110,20 +104,25 @@ bool change_mask_supported(const PostSplitCameras& post, size_t image_count) {
     return true;
 }
 
-std::vector<uint8_t> active_splats(const SplatGeometry& geo, const PostSplitCameras& post,
-                                   const std::vector<ChangeGrid>& grids) {
-    const int64_t n = geo.n;
-    const size_t cams = (size_t)post.n_post;
-    std::vector<uint8_t> active((size_t)n, 0);
+ChangeMask::ChangeMask(const PostSplitCameras& post, const ChangeMaskSettings& settings)
+    : _post(post), _s(settings) {}
 
+void ChangeMask::begin(const SplatGeometry& geo) {
+    _n = geo.n;
+    _active.assign((size_t)_n, 0);
+    _splat.assign((size_t)_n * 9, 0.0f);
+    _raw0.clear();
+    _grown0.clear();
 #pragma omp parallel for schedule(static)
-    for (long long s = 0; s < (long long)n; s++) {
+    for (long long s = 0; s < (long long)_n; s++) {
         const float* p = &geo.means[(size_t)s * 3];
         const float* q = &geo.quats[(size_t)s * 4];
         const float* sc = &geo.scales[(size_t)s * 3];
-        if (!std::isfinite(p[0] + p[1] + p[2] + sc[0] + sc[1] + sc[2])) continue;
-
-        // M = R * diag(exp(scale)); covariance = M * M^T.
+        float* o = &_splat[(size_t)s * 9];
+        if (!std::isfinite(p[0] + p[1] + p[2] + sc[0] + sc[1] + sc[2])) {
+            o[0] = o[1] = o[2] = NAN;
+            continue;
+        }
         float qw = q[0], qx = q[1], qy = q[2], qz = q[3];
         const float qn = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
         if (qn > 0 && std::isfinite(qn)) { qw /= qn; qx /= qn; qy /= qn; qz /= qn; }
@@ -136,125 +135,83 @@ std::vector<uint8_t> active_splats(const SplatGeometry& geo, const PostSplitCame
         float M[9];
         for (int r = 0; r < 3; r++)
             for (int c = 0; c < 3; c++) M[r * 3 + c] = R[r * 3 + c] * e[c];
-        float cov[9];
+        auto cov = [&](int r, int c) {
+            return M[r * 3] * M[c * 3] + M[r * 3 + 1] * M[c * 3 + 1] + M[r * 3 + 2] * M[c * 3 + 2];
+        };
+        o[0] = p[0]; o[1] = p[1]; o[2] = p[2];
+        o[3] = cov(0, 0); o[4] = cov(0, 1); o[5] = cov(0, 2);
+        o[6] = cov(1, 1); o[7] = cov(1, 2); o[8] = cov(2, 2);
+    }
+}
+
+int64_t ChangeMask::add_camera(size_t cam, const float* render, const float* gt, int w, int h,
+                               int channels, bool linear) {
+    const std::vector<uint8_t> raw = error_mask(render, gt, w, h, channels, _s.threshold, linear);
+    int64_t wrong = 0;
+    for (uint8_t v : raw) wrong += v;
+    const std::vector<uint8_t> grown = grow_mask(raw, w, h, _s.margin_px);
+    if (cam == 0) {
+        _raw0 = raw;
+        _grown0 = grown;
+        _w0 = w;
+        _h0 = h;
+    }
+    if (wrong == 0) return 0;
+    const ChangeGrid grid = make_change_grid(raw, w, h);
+
+    const float* V = &_post.viewmats[cam * 16];
+    const float fx = _post.intrins[cam * 4], fy = _post.intrins[cam * 4 + 1];
+    const float cx = _post.intrins[cam * 4 + 2], cy = _post.intrins[cam * 4 + 3];
+    const float scale = (float)w / (float)_post.post_widths[cam];
+    const float margin = (float)_s.margin_px;
+
+#pragma omp parallel for schedule(static)
+    for (long long s = 0; s < (long long)_n; s++) {
+        if (_active[(size_t)s]) continue;
+        const float* o = &_splat[(size_t)s * 9];
+        if (!std::isfinite(o[0])) continue;
+        const float x = V[0] * o[0] + V[1] * o[1] + V[2] * o[2] + V[3];
+        const float y = V[4] * o[0] + V[5] * o[1] + V[6] * o[2] + V[7];
+        const float z = V[8] * o[0] + V[9] * o[1] + V[10] * o[2] + V[11];
+        if (!(z > 0.01f)) continue;
+        const float cv[9] = {o[3], o[4], o[5], o[4], o[6], o[7], o[5], o[7], o[8]};
+        float t[9], cc[9];
         for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 3; c++)
-                cov[r * 3 + c] = M[r * 3] * M[c * 3] + M[r * 3 + 1] * M[c * 3 + 1] +
-                                 M[r * 3 + 2] * M[c * 3 + 2];
-
-        for (size_t c = 0; c < cams; c++) {
-            const float* V = &post.viewmats[c * 16];
-            const float x = V[0] * p[0] + V[1] * p[1] + V[2] * p[2] + V[3];
-            const float y = V[4] * p[0] + V[5] * p[1] + V[6] * p[2] + V[7];
-            const float z = V[8] * p[0] + V[9] * p[1] + V[10] * p[2] + V[11];
-            if (!(z > 0.01f)) continue;
-            const float fx = post.intrins[c * 4], fy = post.intrins[c * 4 + 1];
-            const float cx = post.intrins[c * 4 + 2], cy = post.intrins[c * 4 + 3];
-
-            // Camera-space covariance (Vr * cov * Vr^T), then the pinhole Jacobian.
-            float t[9], cc[9];
-            for (int r = 0; r < 3; r++)
-                for (int k = 0; k < 3; k++)
-                    t[r * 3 + k] = V[r * 4] * cov[k] + V[r * 4 + 1] * cov[3 + k] + V[r * 4 + 2] * cov[6 + k];
-            for (int r = 0; r < 3; r++)
-                for (int k = 0; k < 3; k++)
-                    cc[r * 3 + k] = t[r * 3] * V[k * 4] + t[r * 3 + 1] * V[k * 4 + 1] + t[r * 3 + 2] * V[k * 4 + 2];
-            const float iz = 1.0f / z;
-            const float J0[3] = {fx * iz, 0, -fx * x * iz * iz};
-            const float J1[3] = {0, fy * iz, -fy * y * iz * iz};
-            float a = 0.3f, b = 0, d = 0.3f;   // + the rasterizer's low-pass term
-            for (int r = 0; r < 3; r++)
-                for (int k = 0; k < 3; k++) {
-                    a += J0[r] * cc[r * 3 + k] * J0[k];
-                    b += J0[r] * cc[r * 3 + k] * J1[k];
-                    d += J1[r] * cc[r * 3 + k] * J1[k];
-                }
-            const float mid = 0.5f * (a + d);
-            const float lam = mid + std::sqrt(std::max(0.0f, mid * mid - (a * d - b * b)));
-            const float rad = 3.0f * std::sqrt(std::max(lam, 0.0f));
-            if (!std::isfinite(rad)) continue;
-
-            const float u = fx * x * iz + cx, v = fy * y * iz + cy;
-            const float scale = (float)grids[c].w / (float)post.post_widths[c];
-            const float rc = rad * scale, uc = u * scale, vc = v * scale;
-            if (grid_touched(grids[c], uc - rc, vc - rc, uc + rc, vc + rc)) {
-                active[(size_t)s] = 1;
-                break;
+            for (int k = 0; k < 3; k++)
+                t[r * 3 + k] = V[r * 4] * cv[k] + V[r * 4 + 1] * cv[3 + k] + V[r * 4 + 2] * cv[6 + k];
+        for (int r = 0; r < 3; r++)
+            for (int k = 0; k < 3; k++)
+                cc[r * 3 + k] = t[r * 3] * V[k * 4] + t[r * 3 + 1] * V[k * 4 + 1] + t[r * 3 + 2] * V[k * 4 + 2];
+        const float iz = 1.0f / z;
+        const float J0[3] = {fx * iz, 0, -fx * x * iz * iz};
+        const float J1[3] = {0, fy * iz, -fy * y * iz * iz};
+        float a = 0.3f, b = 0, d = 0.3f;   // + the rasterizer's low-pass term
+        for (int r = 0; r < 3; r++)
+            for (int k = 0; k < 3; k++) {
+                a += J0[r] * cc[r * 3 + k] * J0[k];
+                b += J0[r] * cc[r * 3 + k] * J1[k];
+                d += J1[r] * cc[r * 3 + k] * J1[k];
             }
-        }
+        const float mid = 0.5f * (a + d);
+        const float lam = mid + std::sqrt(std::max(0.0f, mid * mid - (a * d - b * b)));
+        const float rad = 3.0f * std::sqrt(std::max(lam, 0.0f));
+        if (!std::isfinite(rad)) continue;
+        const float u = (fx * x * iz + cx) * scale, v = (fy * y * iz + cy) * scale;
+        const float rc = rad * scale + margin;
+        if (grid_touched(grid, u - rc, v - rc, u + rc, v + rc)) _active[(size_t)s] = 1;
     }
-    return active;
-}
-
-ChangeMask::ChangeMask(const PostSplitCameras& post, const ChangeMaskSettings& settings)
-    : _post(post), _s(settings) {
-    const size_t cams = (size_t)post.n_post;
-    _gw.resize(cams);
-    _gh.resize(cams);
-    for (size_t c = 0; c < cams; c++) {
-        _gw[c] = std::max(1, (post.post_widths[c] + _s.cell_px - 1) / _s.cell_px);
-        _gh[c] = std::max(1, (post.post_heights[c] + _s.cell_px - 1) / _s.cell_px);
-    }
-}
-
-std::vector<std::vector<float>> ChangeMask::load(const std::vector<std::string>& paths) const {
-    const size_t cams = paths.size();
-    std::vector<std::vector<float>> out(cams);
-    std::exception_ptr failure;
-#pragma omp parallel for schedule(dynamic)
-    for (long long c = 0; c < (long long)cams; c++) {
-        try {
-            int w = 0, h = 0, channels = 0;
-            stbi_uc* px = stbi_load(paths[(size_t)c].c_str(), &w, &h, &channels, 3);
-            if (!px) throw std::runtime_error("image could not be read: " + paths[(size_t)c]);
-            out[(size_t)c] = box_downsample(px, w, h, _gw[(size_t)c], _gh[(size_t)c]);
-            stbi_image_free(px);
-        } catch (...) {
-#pragma omp critical(change_mask_load)
-            if (!failure) failure = std::current_exception();
-        }
-    }
-    if (failure) std::rethrow_exception(failure);
-    return out;
-}
-
-void ChangeMask::observe(const std::vector<std::string>& image_paths) {
-    _prev = load(image_paths);
-}
-
-std::vector<uint8_t> ChangeMask::update(const std::vector<std::string>& image_paths,
-                                        const SplatGeometry& geo, int64_t* changed) {
-    std::vector<std::vector<float>> now = load(image_paths);
-    if (_prev.size() != now.size()) {
-        _prev = std::move(now);
-        return std::vector<uint8_t>((size_t)geo.n, 1);
-    }
-    std::vector<ChangeGrid> grids(now.size());
-    int64_t total = 0;
-    for (size_t c = 0; c < now.size(); c++) {
-        const std::vector<uint8_t> cells =
-            changed_cells(_prev[c], now[c], _gw[c], _gh[c], _s.threshold, _s.dilate_cells);
-        if (c == 0) {
-            _raw0 = changed_cells(_prev[c], now[c], _gw[c], _gh[c], _s.threshold, 0);
-            _grown0 = cells;
-        }
-        for (uint8_t v : cells) total += v;
-        grids[c] = make_change_grid(cells, _gw[c], _gh[c]);
-    }
-    _prev = std::move(now);
-    if (changed) *changed = total;
-    return active_splats(geo, _post, grids);
+    return wrong;
 }
 
 bool ChangeMask::preview(const std::string& image_path, std::vector<uint8_t>& rgb, int& w,
                          int& h) const {
-    if (_raw0.empty() || _gw.empty()) return false;
+    if (_raw0.empty()) return false;
     int channels = 0;
     stbi_uc* px = stbi_load(image_path.c_str(), &w, &h, &channels, 3);
     if (!px) return false;
     rgb.assign(px, px + (size_t)w * h * 3);
     stbi_image_free(px);
-    draw_change_overlay(rgb, w, h, _raw0, _grown0, _gw[0], _gh[0]);
+    draw_change_overlay(rgb, w, h, _raw0, _grown0, _w0, _h0);
     return true;
 }
 

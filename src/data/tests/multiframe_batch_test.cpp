@@ -144,6 +144,9 @@ void recycling() {
           "and the step counter, far past a normal run's, never closes the window");
     check(c.use_revised_densification && c.dead_criterion == "opacity", "dead means faded, as the host reads it");
     check(c.max_split_fraction == 0.02f, "the round is capped");
+    m.spare_opacity = 0.05f;
+    spirula::multiframe_recycle_config(c, m);
+    check(c.min_opacity == 0.05f, "spare splats are the ones at or below the chosen opacity");
     m.recycle_fraction = 5.0f;
     spirula::multiframe_recycle_config(c, m);
     check(c.max_split_fraction <= 0.5f, "an absurd cap is clamped");
