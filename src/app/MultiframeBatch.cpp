@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <stdexcept>
 #include <thread>
 
@@ -270,9 +271,11 @@ TrainConfig multiframe_refine_config(const TrainConfig& base, const MultiframeSe
     c.refine_every = 1 << 28;
     c.noise_lr = 0.0f;
     c.noise_lr_final = 0.0f;
-    // These push opacity and scale down and rely on relocation to revive what dies.
-    c.opacity_reg = 0.0f;
-    c.scale_reg = 0.0f;
+    // The first frame spreads these over its run; hold the average so a later
+    // frame is restrained just as much, whatever its step number.
+    c.opacity_reg_decay_power = 0.0f;
+    c.scale_reg_decay_power = 0.0f;
+    if (c.pca_reg_refresh_every <= 0) c.pca_reg_refresh_every = std::max(base.refine_every, 1);
     c.sh_degree_warmup_every = 0;
     c.progressive_resolution = false;
     if (m.freeze_appearance) {
@@ -319,6 +322,11 @@ void multiframe_recycle_config(TrainConfig& c, const MultiframeSettings& m) {
     c.max_split_fraction = std::clamp(m.recycle_fraction, 0.0005f, 0.5f);
 }
 
+void multiframe_recycle_window(TrainConfig& c, int start_step, int frame_iterations) {
+    c.refine_stop_iter = start_step + std::min(std::max(frame_iterations, 1) / 2, 200);
+    c.refine_stop_num_iter = 1 << 30;   // else the window stays open to the last step
+}
+
 void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
                     const MultiframeHooks& h, const TrainerCallbacks& cb) {
     fs::path opened = fs::absolute(s.cfg.data).lexically_normal();
@@ -359,9 +367,11 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
     }
     const bool recycle = change && m.recycle_spare;
     if (recycle) multiframe_recycle_config(refine, m);
+    else refine.opacity_reg = 0.0f;   // nothing would revive a splat it fades out
     const int idle_every = 1 << 28;   // relocation never comes due
     fs::path current = opened;
     int done = 0;
+    std::mt19937 rng{std::random_device{}()};
     for (int i = 0; i < total; i++) {
         const int n = frames[(size_t)i].number;
         const fs::path dir = fs::path(frames[(size_t)i].folder).lexically_normal();
@@ -391,6 +401,7 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
             // step-keyed schedule continue where the last frame stopped.
             s.start_step = s.cur_step.load();
             s.cfg.num_iterations = s.start_step + std::max(1, m.frame_iterations);
+            if (recycle) multiframe_recycle_window(s.cfg, s.start_step, m.frame_iterations);
         }
 
         if (change && i > 0) {
@@ -400,6 +411,13 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
                 geo = capture_geometry();
             }
             change->begin(geo);
+            // A second preview from a different camera each frame.
+            const size_t cams = s.ds.image_filenames.size();
+            size_t extra = 0;
+            if (cams > 1) {
+                extra = std::uniform_int_distribution<size_t>(1, cams - 1)(rng);
+                change->set_extra_preview(extra);
+            }
             const int64_t wrong = measure_errors(s, *change);
             std::vector<uint8_t> active = change->active();
             int64_t sources = 0;
@@ -429,9 +447,19 @@ void run_multiframe(TrainerSession& s, const MultiframeSettings& m,
 
             std::vector<uint8_t> shot;
             int pw = 0, ph = 0;
-            if (change->preview(s.ds.image_filenames[0], shot, pw, ph)) {
+            if (change->preview(0, s.ds.image_filenames[0], shot, pw, ph)) {
                 fs::create_directories(out / "change_preview");
                 write_png(out / "change_preview" / frame_file(n, "png"), shot, pw, ph);
+            }
+            if (extra > 0 && change->preview(1, s.ds.image_filenames[extra], shot, pw, ph)) {
+                // Its own folder, so the first camera's images still play as a sequence.
+                const fs::path name = fs::path(frame_file(n, "png")).stem();
+                fs::path file = name;
+                file += "_";
+                file += fs::path(s.ds.image_filenames[extra]).stem();
+                file += ".png";
+                fs::create_directories(out / "change_preview_random");
+                write_png(out / "change_preview_random" / file, shot, pw, ph);
             }
         }
 

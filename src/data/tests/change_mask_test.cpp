@@ -90,9 +90,21 @@ void margins() {
     mask.add_camera(0, render.data(), gt.data(), 100, 100, 3, false);
     check(mask.active()[0] == 1, "the margin reaches splats beside the error");
 }
+void previews() {
+    const PostSplitCameras post = camera();
+    ChangeMask mask(post, {});
+    mask.begin(splats({0.0f}, -3.0f));
+    std::vector<float> render(100 * 100 * 3, 0.5f);
+    mask.add_camera(0, render.data(), render.data(), 100, 100, 3, false);
+    std::vector<uint8_t> rgb;
+    int w = 0, h = 0;
+    check(!mask.preview(1, "missing.png", rgb, w, h), "no extra preview unless one was chosen");
+    check(!mask.preview(2, "missing.png", rgb, w, h), "only two preview slots");
+}
 }  // namespace
 
 int main() {
+    previews();
     errors();
     growing();
     picking();

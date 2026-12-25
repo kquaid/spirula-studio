@@ -98,7 +98,10 @@ void refine_config() {
     check(c.refine_every >= (1 << 20), "growth and relocation never come due");
     check(c.refine_every > 0, "and 0 is not used, which would clip splats every step");
     check(c.noise_lr == 0.0f && c.noise_lr_final == 0.0f, "MCMC noise is off");
-    check(c.opacity_reg == 0.0f && c.scale_reg == 0.0f, "nothing pushes splats toward death");
+    check(c.opacity_reg == base.opacity_reg && c.scale_reg == base.scale_reg,
+          "size and opacity stay restrained");
+    check(c.opacity_reg_decay_power == 0.0f && c.scale_reg_decay_power == 0.0f,
+          "and the restraint does not fade as the step counter grows");
     check(c.steps_per_save == 0 && !c.save_sog, "the batch saves frames itself");
     check(!c.progressive_resolution && c.sh_degree_warmup_every == 0, "no step-keyed ramps");
     check(c.init_ply.empty(), "frames seed from the previous frame, not a file");
@@ -111,9 +114,15 @@ void refine_config() {
     check(c.bilagrid_lr_final.has_value() && *c.bilagrid_lr_final == 0.0f &&
               c.ppisp_lr_final.has_value() && *c.ppisp_lr_final == 0.0f,
           "and no schedule lifts a frozen rate back up");
-    check(c.dc_reg == 0.0f && c.sh_reg == 0.0f && c.erank_reg == 0.0f, "per-splat regularizers are paused");
+    check(c.dc_reg == base.dc_reg && c.sh_reg == base.sh_reg && c.erank_reg == base.erank_reg,
+          "colour and shape regularizers stay on by default");
     check(base.refine_every == 100 && base.num_iterations == 30000, "the first frame's config is untouched");
     check(base.dc_reg > 0.0f && base.bilagrid_adagrad_lr > 0.0f, "and so are its regularizers and appearance rates");
+
+    spirula::MultiframeSettings paused = m;
+    paused.pause_regularizers = true;
+    const TrainConfig p = spirula::multiframe_refine_config(base, paused);
+    check(p.dc_reg == 0.0f && p.sh_reg == 0.0f && p.erank_reg == 0.0f, "they can be paused");
 
     spirula::MultiframeSettings fast = m;
     fast.motion_lr_scale = 4.0f;
@@ -144,6 +153,11 @@ void recycling() {
           "and the step counter, far past a normal run's, never closes the window");
     check(c.use_revised_densification && c.dead_criterion == "opacity", "dead means faded, as the host reads it");
     check(c.max_split_fraction == 0.02f, "the round is capped");
+    spirula::multiframe_recycle_window(c, 30000, 100);
+    check(c.refine_stop_iter == 30050 && c.refine_stop_num_iter >= (1 << 20),
+          "relocation closes halfway through a short frame");
+    spirula::multiframe_recycle_window(c, 30000, 2000);
+    check(c.refine_stop_iter == 30200, "and after 200 steps of a long one");
     m.spare_opacity = 0.05f;
     spirula::multiframe_recycle_config(c, m);
     check(c.min_opacity == 0.05f, "spare splats are the ones at or below the chosen opacity");

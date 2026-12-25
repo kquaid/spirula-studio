@@ -111,8 +111,9 @@ void ChangeMask::begin(const SplatGeometry& geo) {
     _n = geo.n;
     _active.assign((size_t)_n, 0);
     _splat.assign((size_t)_n * 9, 0.0f);
-    _raw0.clear();
-    _grown0.clear();
+    _shots[0] = Shot{};
+    _shots[0].cam = 0;
+    _shots[1] = Shot{};
 #pragma omp parallel for schedule(static)
     for (long long s = 0; s < (long long)_n; s++) {
         const float* p = &geo.means[(size_t)s * 3];
@@ -150,11 +151,19 @@ int64_t ChangeMask::add_camera(size_t cam, const float* render, const float* gt,
     int64_t wrong = 0;
     for (uint8_t v : raw) wrong += v;
     const std::vector<uint8_t> grown = grow_mask(raw, w, h, _s.margin_px);
-    if (cam == 0) {
-        _raw0 = raw;
-        _grown0 = grown;
-        _w0 = w;
-        _h0 = h;
+    for (Shot& shot : _shots) {
+        if (shot.cam != (int64_t)cam) continue;
+        shot.raw = raw;
+        shot.grown = grown;
+        shot.w = w;
+        shot.h = h;
+        shot.render.resize((size_t)w * h * 3);
+        for (size_t p = 0; p < (size_t)w * h; p++)
+            for (int k = 0; k < 3; k++) {
+                float v = render[p * channels + std::min(k, channels - 1)];
+                v = !std::isfinite(v) ? 0.0f : linear ? srgb_encode(v) : std::clamp(v, 0.0f, 1.0f);
+                shot.render[p * 3 + k] = (uint8_t)(v * 255.0f + 0.5f);
+            }
     }
     if (wrong == 0) return 0;
     const ChangeGrid grid = make_change_grid(raw, w, h);
@@ -203,15 +212,31 @@ int64_t ChangeMask::add_camera(size_t cam, const float* render, const float* gt,
     return wrong;
 }
 
-bool ChangeMask::preview(const std::string& image_path, std::vector<uint8_t>& rgb, int& w,
-                         int& h) const {
-    if (_raw0.empty()) return false;
-    int channels = 0;
-    stbi_uc* px = stbi_load(image_path.c_str(), &w, &h, &channels, 3);
+bool ChangeMask::preview(int slot, const std::string& image_path, std::vector<uint8_t>& rgb,
+                         int& w, int& h) const {
+    if (slot < 0 || slot > 1) return false;
+    const Shot& shot = _shots[slot];
+    if (shot.raw.empty()) return false;
+    int iw = 0, ih = 0, channels = 0;
+    stbi_uc* px = stbi_load(image_path.c_str(), &iw, &ih, &channels, 3);
     if (!px) return false;
-    rgb.assign(px, px + (size_t)w * h * 3);
+    std::vector<uint8_t> marked(px, px + (size_t)iw * ih * 3);
     stbi_image_free(px);
-    draw_change_overlay(rgb, w, h, _raw0, _grown0, _w0, _h0);
+    draw_change_overlay(marked, iw, ih, shot.raw, shot.grown, shot.w, shot.h);
+
+    const int gap = 8;   // black
+    w = iw * 2 + gap;
+    h = ih;
+    rgb.assign((size_t)w * h * 3, 0);
+    for (int y = 0; y < ih; y++) {
+        uint8_t* row = &rgb[(size_t)y * w * 3];
+        const size_t ry = (size_t)((int64_t)y * shot.h / ih);
+        for (int x = 0; x < iw; x++) {
+            const size_t r = ry * shot.w + (size_t)((int64_t)x * shot.w / iw);
+            for (int c = 0; c < 3; c++) row[(size_t)x * 3 + c] = shot.render[r * 3 + c];
+        }
+        std::copy_n(&marked[(size_t)y * iw * 3], (size_t)iw * 3, row + (size_t)(iw + gap) * 3);
+    }
     return true;
 }
 

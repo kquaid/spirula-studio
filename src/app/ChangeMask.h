@@ -59,15 +59,20 @@ public:
     // Starts a frame: caches each splat's position and covariance, clears the active set.
     void begin(const SplatGeometry& geo);
 
+    // A second camera to keep for preview, besides the first; call after begin().
+    void set_extra_preview(size_t cam) { _shots[1].cam = (int64_t)cam; }
+
     // Adds one camera's error. Returns the wrong-pixel count before growing.
     int64_t add_camera(size_t cam, const float* render, const float* gt, int w, int h,
                        int channels, bool linear);
 
     const std::vector<uint8_t>& active() const { return _active; }
 
-    // The first camera's image with its wrong pixels drawn on it. False when
-    // no camera was added or the image cannot be read.
-    bool preview(const std::string& image_path, std::vector<uint8_t>& rgb, int& w, int& h) const;
+    // Side by side: a camera's render, then its image with the wrong pixels drawn on
+    // it. Slot 0 is the first camera, 1 the extra one. False when that camera was not
+    // added or the image cannot be read.
+    bool preview(int slot, const std::string& image_path, std::vector<uint8_t>& rgb, int& w,
+                 int& h) const;
 
 private:
     const PostSplitCameras& _post;
@@ -75,8 +80,13 @@ private:
     int64_t _n = 0;
     std::vector<float> _splat;   // [n, 9]: position, then xx xy xz yy yz zz
     std::vector<uint8_t> _active;
-    std::vector<uint8_t> _raw0, _grown0;
-    int _w0 = 0, _h0 = 0;
+    struct Shot {
+        int64_t cam = -1;
+        int w = 0, h = 0;
+        std::vector<uint8_t> raw, grown;
+        std::vector<uint8_t> render;   // [h, w, 3]
+    };
+    Shot _shots[2];
 };
 
 }  // namespace spirula

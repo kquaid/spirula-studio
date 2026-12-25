@@ -20,7 +20,7 @@ struct MultiframeSettings {
     float lr_scale = 1.0f;           // on the rates the first frame ended at, held constant
     float motion_lr_scale = 1.0f;    // extra, for positions and rotations only
     bool freeze_appearance = true;   // PPISP and bilateral grid stop learning after frame 1
-    bool pause_regularizers = true;  // per-splat colour, SH and shape terms off after frame 1
+    bool pause_regularizers = false;  // per-splat colour, SH and shape terms off after frame 1
     bool freeze_unchanged = true;    // only splats touching a changed image area train
     float change_threshold = 0.08f;  // render-vs-image colour error that counts as wrong, 0..1
     int change_margin = 3;           // pixels grown around every wrong pixel
@@ -58,6 +58,9 @@ TrainConfig multiframe_refine_config(const TrainConfig& base, const MultiframeSe
 // Relocation inside the frame: every few steps the dead splats are moved onto
 // active ones, the way normal training reuses them, without adding any.
 void multiframe_recycle_config(TrainConfig& c, const MultiframeSettings& m);
+
+// Closes relocation early in a frame, so what it moved has time to settle.
+void multiframe_recycle_window(TrainConfig& c, int start_step, int frame_iterations);
 
 // Runs the batch on `s`, which has parsed the first frame's folder but not
 // set up its engine. Returns early, without that frame's outputs, when
